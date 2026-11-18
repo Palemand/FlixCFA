@@ -10,6 +10,7 @@ def bar(): Unit \ IO=
 
 
 def baz(): Int32 =
-    let _x = 5;
-    let y = (let s = 10; s);
-    y
+    let x = 2;
+    def biz (): Unit = {()};
+    let _ = biz();
+    x
