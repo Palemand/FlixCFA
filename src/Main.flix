@@ -1,3 +1,9 @@
 // The main entry point.
-def main(): Unit \ IO =
-    println("Hello World!")
+def foo(): Unit =
+    ???
+
+def bar(): Unit \ IO=
+    let x = 5;
+    let f = _ -> x;
+    println(f());
+    ()
