@@ -1,30 +1,30 @@
 mod Ast {
-    pub enum Program (List[Fragment])
+    pub enum Program (List[Fragment]) with Eq, Order, ToString
 
-    pub enum Fragment {
-        case FunDecl 
+    pub enum Fragment with Eq, Order, ToString {
+        case FunDecl (FunDecl)
         //no effects yet!
     }
 
-    pub enum FunDecl (String, Fun)
+    pub enum FunDecl (String, Fun) with Eq, Order, ToString
 
-    pub enum Fun (List[String], List[Statement], Expr)
+    pub enum Fun (List[String], List[Statement], Expr) with Eq, Order, ToString
 
-    pub enum Statement {
+    pub enum Statement with Eq, Order, ToString {
         case LetStm (Let)
         case FunDeclStm (FunDecl)
     }
 
-    pub enum Let (String, Expr)
+    pub enum Let (String, Expr) with Eq, Order, ToString
 
-    pub enum Expr {
+    pub enum Expr with Eq, Order, ToString {
         //values
         case Int (Int32)
         case Bool (Bool)
         case Var (String)
         case Unit
         case Lambda (Fun)
-        
+
         //compounds
         case Unary (UnOp, Expr)
         case Binary (Expr, BinOp, Expr)
@@ -32,10 +32,10 @@ mod Ast {
         case IfThenElse (Expr, Expr, Expr)
     }
 
-    pub enum UnOp {
+    pub enum UnOp with Eq, Order, ToString {
         case Not, Neg
     }
-    pub enum BinOp {
+    pub enum BinOp with Eq, Order, ToString {
         case Add, Sub, Mul, Div
         case Le, Lt, Ge, Gt, Eq, Neq
         case And, Or

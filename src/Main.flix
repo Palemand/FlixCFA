@@ -1,5 +1,5 @@
 // The main entry point.
-def foo(): Unit =
+def main(): Unit =
     ()
 
 def bar(): Unit \ IO=
@@ -13,4 +13,5 @@ def baz(): Int32 =
     let x = 2;
     def biz (): Unit = {()};
     let _ = biz();
-    x
+    let baz = 9;
+    x + baz
