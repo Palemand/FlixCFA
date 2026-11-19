@@ -1,14 +1,17 @@
-// enum Expr {
-//     case Fun ({param = String, expr = Expr})
-//     case Id ({id = String})
-//     case Call ({fun = Expr, param = Expr})
-//     case LetBinding ({id = String, expr = Expr, rest = Expr})
-// }
+def solver(): Unit \ IO =
+    let something = #{
+        
+        PosFun(x, x) :- FunDecl(x). 
+        PosFun(y, x) :- Let(x, e), PosFun(y, e).
 
 
-// def runCfa(): Unit \ IO =
-//     let rules = #{
-//         FunctionCanBe(x, y) :- ???;
+        //facts
+        FunDecl("foo").
+        Let("x", "10").
+        Let("y", "3").
 
-//     };
-//     ???
+        FunDecl("bar").
+        Let("f", "foo").
+    };
+    let x = query something select (x,y) from PosFun(x,y);
+    println(x)
