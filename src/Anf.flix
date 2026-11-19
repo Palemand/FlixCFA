@@ -13,7 +13,7 @@
 /// `env` maps original variable names to their fresh names. Free variables
 /// (e.g. references to top-level defs) pass through unchanged.
 ///
-mod Anf {
+pub mod Anf {
 
     use Ast.{Program, Fragment, FunDecl, Fun, Statement, Let, Expr, UnOp, BinOp}
     use Ast.Program.Program

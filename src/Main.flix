@@ -1,17 +1,29 @@
+use Sys.Exit
+
 // The main entry point.
-def main(): Unit =
-    ()
-
-def bar(): Unit \ IO=
-    let x = 5;
-    let f = _ -> x;
-    println(f());
-    ()
+def main(): Unit \ IO + Abort =
+    testing()
 
 
-def baz(): Int32 =
-    let x = 2;
-    def biz (): Unit = {()};
-    let _ = biz();
-    let baz = 9;
-    x + baz
+def run_json(): Unit \ IO + Abort + Sys.Env =
+    let args = Sys.Env.getArgs();
+    let arg0 = List.head(args) |> Option.getOrAbort;
+    let prog = Deserialize.programFromJsonFile(arg0);
+    let anf = match prog {
+        case Ok(p) => Anf.program(p)
+        case Err(_t) => Abort.abort(RichString.text("?"))
+    };
+    println(solver(anf))
+
+
+
+
+
+def testing(): Unit \ IO + Abort =
+    let prg = Deserialize.programFromJsonFile("build/asts/json/examples/example1.flix.json");
+    let anf = match prg {
+        case Ok(p) => Anf.program(p)
+        case Err(_t) => Abort.abort(RichString.text("?"))
+    };
+    println(collectFactsProgram(anf));
+    println(solver(anf))
