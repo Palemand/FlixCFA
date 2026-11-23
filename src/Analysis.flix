@@ -26,13 +26,14 @@ def solver(program: Ast.Program): Vector[(String, String)] =
     let x = query rules, fdecls, lets select (x,y) from PosFun(x,y);
     x
 
-def getfdecls(program: Program): Set[String] =
-    let Program(lst) = program;
-    let f = (a: Ast.Fragment) -> match a {case Ast.Fragment.FunDecl(FunDecl(name, _fun)) => name };
-    let x: List[String] = lst |> List.map(f);
-    x |> List.toSet
-
-
+enum Facts {
+    case FunDecl(String)
+    case Let(String, String)
+    case Call(String)
+    case Formal(String, String, Int32)
+    case Actual(String, String, Int32)
+    case Ret(String, String)
+}
 
 
 def collectFactsStm(stm: Ast.Statement): (Set[String], Set[(String, String)]) =
