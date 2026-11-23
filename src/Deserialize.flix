@@ -22,7 +22,7 @@ mod Deserialize {
     import java.io.IOException
 
     use Util.Json.Json
-    use Util.Json.Json.{JArray, JObject, JString}
+    use Util.Json.Json.{JArray, JObject, JString, JBool}
     use Result.{Ok, Err}
     use Option.{Some, None}
     use Ast.{Program, Fragment, FunDecl, Fun, Statement, Let, Expr, UnOp, BinOp}
@@ -219,7 +219,13 @@ mod Deserialize {
             case Ok(k) => match k {
                 case "Cst"           => cstFromJson(j)
                 case "Var"           => mapR(s -> Var(s), strField(j, "sym"))
-                case "Lambda"        => lambdaFromJson(j)
+                case "Lambda"        =>
+                    // `let f = foo;` is eta-expanded by the compiler into
+                    // `arg0 -> ... -> foo(arg0, ...)`; collapse it back to `Var("foo")`.
+                    match unEtaExpand(j) {
+                        case Some(e) => Ok(e)
+                        case None    => lambdaFromJson(j)
+                    }
                 case "ApplyClo"      => applyCloFromJson(j)
                 case "ApplyDef"      => applySymFromJson(j)
                 case "ApplyLocalDef" => applySymFromJson(j)
@@ -275,6 +281,94 @@ mod Deserialize {
                     case Ok((p, b)) => collectLambda(b, p :: acc)
                 }
             case Ok(_)     => Ok((List.reverse(acc), j))
+        }
+
+    ///
+    /// Detects the compiler's synthetic eta-expansion of a bare function reference.
+    ///
+    /// `let f = foo;` does not stay a plain `Var` in the dump: the compiler rewrites it to
+    /// `arg0 -> ... -> argN -> foo(arg0, ..., argN)` where the generated fparams and the
+    /// call carry `"synthetic": true` on their locs (a user-written `x -> foo(x)` does not,
+    /// even though its Lambda loc is also marked synthetic). If `j` is such an expansion,
+    /// returns `Some(Var(target))`, so the let keeps its original `let f = foo;` shape
+    /// instead of becoming `let f = (arg0 -> ... -> foo(arg0, ...));`.
+    ///
+    def unEtaExpand(j: Json): Option[Expr] =
+        match collectEtaParams(j, Nil) {
+            case None              => None
+            case Some((params, b)) =>
+                match kindOf(b) {
+                    case Ok("ApplyDef")      => etaExpandTarget(b, params)
+                    case Ok("ApplyLocalDef") => etaExpandTarget(b, params)
+                    case _                    => None
+                }
+        }
+
+    ///
+    /// Walks a (possibly nested) Lambda chain collecting the fparam syms, outermost first,
+    /// and returns the terminal node. Requires every fparam loc to be synthetic, so that
+    /// user-written lambdas bail out with `None`.
+    ///
+    def collectEtaParams(j: Json, acc: List[String]): Option[(List[String], Json)] =
+        match kindOf(j) {
+            case Err(_)       => None
+            case Ok("Lambda") =>
+                match fieldAs(j, "fparam", fp -> r2(strField(fp, "sym"), field(fp, "loc"))) {
+                    case Err(_)         => None
+                    case Ok((sym, loc)) =>
+                        if (not locIsSynthetic(loc)) None
+                        else match field(j, "body") {
+                            case Err(_) => None
+                            case Ok(b)  => collectEtaParams(b, sym :: acc)
+                        }
+                }
+            case Ok(_)       => Some((List.reverse(acc), j))
+        }
+
+    ///
+    /// If `b` is a synthetic `ApplyDef`/`ApplyLocalDef` whose args are exactly the lambda
+    /// params as `Var`s, in order, returns `Some(Var(target))`; otherwise `None`
+    /// (this also rejects partial applications like `add(1)`, whose args are not all Vars).
+    ///
+    def etaExpandTarget(b: Json, params: List[String]): Option[Expr] =
+        match field(b, "loc") {
+            case Err(_)  => None
+            case Ok(loc) =>
+                if (not locIsSynthetic(loc)) None
+                else match r2(strField(b, "target"), arrField(b, "args")) {
+                    case Err(_)             => None
+                    case Ok((target, args)) =>
+                        match allVarSyms(Vector.toList(args)) {
+                            case Some(syms) if syms == params => Some(Var(target))
+                            case _                             => None
+                        }
+                }
+        }
+
+    /// Maps each arg to its `Var` sym; `None` if any arg is not a `Var`.
+    def allVarSyms(js: List[Json]): Option[List[String]] =
+        match js {
+            case Nil     => Some(Nil)
+            case j :: rest =>
+                match r2(kindOf(j), strField(j, "sym")) {
+                    case Ok(("Var", s)) =>
+                        match allVarSyms(rest) {
+                            case None     => None
+                            case Some(ss) => Some(s :: ss)
+                        }
+                    case _ => None
+                }
+        }
+
+    /// True if `loc` is a JSON object carrying `"synthetic": true`.
+    def locIsSynthetic(loc: Json): Bool =
+        match loc {
+            case JObject(m) =>
+                match Map.get("synthetic", m) {
+                    case Some(JBool(true)) => true
+                    case _                 => false
+                }
+            case _ => false
         }
 
     /// `ApplyClo` nodes are curried (one arg each); flatten into Call(f, args).

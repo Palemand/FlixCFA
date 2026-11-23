@@ -1,3 +1,4 @@
+use Ast.Expr.Var
 use Ast.FunDecl.FunDecl
 use Ast.Program.Program
 use Ast.Program
@@ -23,7 +24,11 @@ def getfdecls(program: Program): Set[String] =
 def collectFactsStm(stm: Ast.Statement): (Set[String], Set[(String, String)]) =
     match stm {
         case Ast.Statement.LetStm(Ast.Let.Let(str, expr) ) => 
-            (Set.empty(), Set#{(str, "${expr}")})
+            let exprmatch = match expr {
+                case Var(s) => s
+                case e => "${e}"
+            };
+            (Set.empty(), Set#{(str, exprmatch)})
         case Ast.Statement.FunDeclStm(_ ) => ??? //todo
     }
 
