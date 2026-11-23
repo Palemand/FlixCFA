@@ -5,8 +5,20 @@ use Ast.Program
 
 def solver(program: Ast.Program): Vector[(String, String)] =
     let rules = #{
-        PosFun(x, x) :- FunDecl(x). 
-        PosFun(y, x) :- Let(x, e), PosFun(y, e).
+        //fact forms
+        // FunDecl(x)
+        // Let(x, e)
+        // Call(c)
+        // Formal(a, f, i)
+        // Actual(e, c, i)
+        // Ret(r, f)
+
+        PosFun(x, x) :- FunDecl(x). //fundecls 
+        PosFun(y, x) :- Let(x, e), PosFun(y, e). //let-bindings (let x = e;) 
+
+
+        PosFun(y, afi) :- PosFun(y, ei), PosFun(f, e), Formal(afi, f, i), Actual(ei, c, i), Call(c).
+        PosFun(y, c) :- PosFun(y, eret), Call(c), PosFun(f, e).
     };
     let facts = collectFactsProgram(program);
     let fdecls = inject fst (facts) into FunDecl/1;
@@ -19,6 +31,8 @@ def getfdecls(program: Program): Set[String] =
     let f = (a: Ast.Fragment) -> match a {case Ast.Fragment.FunDecl(FunDecl(name, _fun)) => name };
     let x: List[String] = lst |> List.map(f);
     x |> List.toSet
+
+
 
 
 def collectFactsStm(stm: Ast.Statement): (Set[String], Set[(String, String)]) =
