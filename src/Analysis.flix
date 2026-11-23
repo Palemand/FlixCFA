@@ -53,3 +53,10 @@ def collectFactsProgram(program: Program): (Set[String], Set[(String, String)]) 
             let (accfuns, acclets) = acc;
             (Set.union(funs, accfuns), Set.union(lets, acclets))
     ), (Set.empty(), Set.empty()), x)
+
+def printFacts(facts: (Set[String], Set[(String, String)])): Unit \ IO =
+    println("Fdecls\n");
+    Set.forEach(println, fst(facts));
+    println("Lets\n");
+    Set.forEach(x -> println("let ${fst(x)} = ${snd(x)};"), snd(facts));
+    ()
