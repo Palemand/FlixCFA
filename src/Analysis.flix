@@ -18,7 +18,7 @@ def solver(program: Ast.Program): Vector[(String, String)] =
 
 
         PosFun(y, afi) :- PosFun(y, ei), PosFun(f, e), Formal(afi, f, i), Actual(ei, c, i), Call(c).
-        PosFun(y, c) :- PosFun(y, eret), Call(c), PosFun(f, e).
+        PosFun(y, c) :- PosFun(y, eret), Call(c), PosFun(f, e), Ret(eret, f).
     };
     let facts = collectFactsProgram(program);
     let fdecls = inject fst (facts) into FunDecl/1;
