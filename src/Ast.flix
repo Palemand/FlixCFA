@@ -6,9 +6,9 @@ mod Ast {
         //no effects yet!
     }
 
-    pub enum FunDecl (String, Fun) with Eq, Order, ToString
-
-    pub enum Fun (List[String], List[Statement], Expr) with Eq, Order, ToString
+    /// A function with a unique label: top-level defs and local defs use their
+    /// (unique) binder name, lambdas use a loc-derived label `lam$<line>$<col>`.
+    pub enum FunDecl (String, List[String], List[Statement], Expr) with Eq, Order, ToString
 
     pub enum Statement with Eq, Order, ToString {
         case LetStm (Let)
@@ -23,7 +23,7 @@ mod Ast {
         case Bool (Bool)
         case Var (String)
         case Unit
-        case Lambda (Fun)
+        case Lambda (FunDecl)
 
         //compounds
         case Unary (UnOp, Expr)

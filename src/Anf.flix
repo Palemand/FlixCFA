@@ -4,7 +4,9 @@
 /// `program` transforms a program so that:
 ///   1. every binder (def name, parameter, let, local def) has a globally unique name
 ///      (alpha-renaming: binders become `<orig>%<n>`, temporaries `t%<n>`);
-///   2. every `Fun` body is a list of statements followed by an atomic tail
+///      lambda labels (`lam$<line>$<col>`) are already unique and are kept as-is --
+///      they are not binders, so they are never freshened nor added to the env;
+///   2. every `FunDecl` body is a list of statements followed by an atomic tail
 ///      (atomic = Int | Bool | Var | Unit | Lambda);
 ///   3. every let rhs is simple: atomic, or Unary/Binary/Call/IfThenElse
 ///      whose immediate subexpressions are all atomic.
@@ -15,10 +17,9 @@
 ///
 pub mod Anf {
 
-    use Ast.{Program, Fragment, FunDecl, Fun, Statement, Let, Expr, UnOp, BinOp}
+    use Ast.{Program, Fragment, FunDecl, Statement, Let, Expr, UnOp, BinOp}
     use Ast.Program.Program
     use Ast.FunDecl.FunDecl
-    use Ast.Fun.Fun
     use Ast.Let.Let
     use Ast.Expr.{Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse}
     use Ast.Statement.{LetStm, FunDeclStm}
@@ -67,18 +68,18 @@ pub mod Anf {
 
     def anfFragment(st: St, frag: Fragment): (Fragment, St) =
         match frag {
-            case Ast.Fragment.FunDecl(FunDecl(name, fun)) =>
+            case Ast.Fragment.FunDecl(FunDecl(name, params, stmts, tail)) =>
                 let (name1, st1) = nextFresh(st, name);
-                let (fun1, st2) = anfFun(st1, fun);
-                (Ast.Fragment.FunDecl(FunDecl(name1, fun1)), st2)
+                let (params1, stmts1, tail1, st2) = anfFunBody(st1, params, stmts, tail);
+                (Ast.Fragment.FunDecl(FunDecl(name1, params1, stmts1, tail1)), st2)
         }
 
-    /// Normalizes a `Fun`: fresh param names, then the statement list and tail.
-    def anfFun(st: St, fun: Fun): (Fun, St) =
-        let Fun(params, stmts, tail) = fun;
+    /// Normalizes the params/stmts/tail of a `FunDecl` body; fresh param names,
+    /// then the statement list and tail. The env must already contain the binders.
+    def anfFunBody(st: St, params: List[String], stmts: List[Statement], tail: Expr): (List[String], List[Statement], Expr, St) =
         let (params1, st1) = anfParams(st, params);
         let (stmts1, tail1, st2) = anfStmts(st1, stmts, tail);
-        (Fun(params1, stmts1, tail1), st2)
+        (params1, stmts1, tail1, st2)
 
     /// Renames each parameter to a fresh name; the resulting env maps old -> new.
     def anfParams(st: St, params: List[String]): (List[String], St) =
@@ -106,11 +107,11 @@ pub mod Anf {
                 let (x1, st2) = nextFresh(st1, x);
                 let (rest1, st3) = anfStmtList(extendEnv(st2, x, x1), rest);
                 (List.map(l -> LetStm(l), lets) ++ (LetStm(Let(x1, t)) :: Nil) ++ rest1, st3)
-            case FunDeclStm(FunDecl(name, fun)) :: rest =>
+            case FunDeclStm(FunDecl(name, fdParams, fdStmts, fdTail)) :: rest =>
                 let (name1, st1) = nextFresh(st, name);
-                let (fun1, st2) = anfFun(extendEnv(st1, name, name1), fun);
+                let (params1, stmts1, tail1, st2) = anfFunBody(extendEnv(st1, name, name1), fdParams, fdStmts, fdTail);
                 let (rest1, st3) = anfStmtList(extendEnv(st2, name, name1), rest);
-                (FunDeclStm(FunDecl(name1, fun1)) :: rest1, st3)
+                (FunDeclStm(FunDecl(name1, params1, stmts1, tail1)) :: rest1, st3)
         }
 
     ///
@@ -125,9 +126,11 @@ pub mod Anf {
             case Var(x)  =>
                 let (_, env) = st;
                 (Nil, Var(lookup(env, x)), st)
-            case Lambda(fun) =>
-                let (fun1, st1) = anfFun(st, fun);
-                (Nil, Lambda(fun1), st1)
+            case Lambda(FunDecl(label, params, stmts, tail)) =>
+                // The label is already unique and is not a variable binder:
+                // keep it as-is, freshen only the params/body.
+                let (params1, stmts1, tail1, st1) = anfFunBody(st, params, stmts, tail);
+                (Nil, Lambda(FunDecl(label, params1, stmts1, tail1)), st1)
             case Unary(op, e1) =>
                 let (lets1, t1, st1) = anfExpr(st, e1);
                 let (v, st2) = nextFresh(st1, "t");
@@ -202,28 +205,26 @@ pub mod Anf {
 
     def fragBinders(f: Fragment): List[String] =
         match f {
-            case Ast.Fragment.FunDecl(FunDecl(name, fun)) => name :: funBinders(fun)
+            case Ast.Fragment.FunDecl(FunDecl(name, params, stmts, _)) =>
+                name :: params ++ List.foldLeft((acc, st) -> acc ++ stmtBinders(st), Nil, stmts)
         }
-
-    def funBinders(fun: Fun): List[String] =
-        let Fun(params, stmts, _) = fun;
-        params ++ List.foldLeft((acc, s) -> acc ++ stmtBinders(s), Nil, stmts)
 
     def stmtBinders(s: Statement): List[String] =
         match s {
             case LetStm(Let(x, _)) => x :: Nil
-            case FunDeclStm(FunDecl(name, fun)) => name :: funBinders(fun)
+            case FunDeclStm(FunDecl(name, params, stmts, _)) =>
+                name :: params ++ List.foldLeft((acc, st) -> acc ++ stmtBinders(st), Nil, stmts)
         }
 
     def fragAnfOk(f: Fragment): Bool =
         match f {
-            case Ast.Fragment.FunDecl(FunDecl(_, fun)) => funAnfOk(fun)
+            case Ast.Fragment.FunDecl(fd) => funDeclAnfOk(fd)
         }
 
     /// Full check of an expression: simple rhs shape, and any lambda bodies are ANF too.
     def exprAnfOk(e: Expr): Bool =
         match e {
-            case Lambda(fun)         => funAnfOk(fun)
+            case Lambda(fd)          => funDeclAnfOk(fd)
             case Unary(_, e1)        => isAtomic(e1) and exprAnfOk(e1)
             case Binary(e1, _, e2)   => isAtomic(e1) and exprAnfOk(e1) and isAtomic(e2) and exprAnfOk(e2)
             case Call(f, args)       => isAtomic(f) and exprAnfOk(f)
@@ -238,17 +239,17 @@ pub mod Anf {
     def tailAnfOk(e: Expr): Bool =
         if (not isAtomic(e)) false
         else match e {
-            case Lambda(fun) => funAnfOk(fun)
+            case Lambda(fd) => funDeclAnfOk(fd)
             case _           => true
         }
 
-    def funAnfOk(fun: Fun): Bool =
-        let Fun(_, stmts, tail) = fun;
+    def funDeclAnfOk(fd: FunDecl): Bool =
+        let FunDecl(_, _, stmts, tail) = fd;
         List.forAll(stmtAnfOk, stmts) and tailAnfOk(tail)
 
     def stmtAnfOk(s: Statement): Bool =
         match s {
             case LetStm(Let(_, e)) => exprAnfOk(e)
-            case FunDeclStm(FunDecl(_, fun)) => funAnfOk(fun)
+            case FunDeclStm(fd)     => funDeclAnfOk(fd)
         }
 }

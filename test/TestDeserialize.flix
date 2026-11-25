@@ -3,7 +3,6 @@ use Ast.Statement.{LetStm, FunDeclStm}
 use Ast.{BinOp, UnOp}
 use Ast.Program.Program
 use Ast.FunDecl.FunDecl
-use Ast.Fun.Fun
 use Ast.Let.Let
 use Result.{Ok, Err}
 
@@ -17,8 +16,8 @@ def testDeserializeSmall(): Unit \ Assert =
         case Ok(p) =>
             let expected = Program(
                 Ast.Fragment.FunDecl(FunDecl("add",
-                    Fun("x$1" :: "y$2" :: Nil, Nil,
-                        Binary(Var("x$1"), BinOp.Add, Var("y$2"))))) :: Nil);
+                    "x$1" :: "y$2" :: Nil, Nil,
+                        Binary(Var("x$1"), BinOp.Add, Var("y$2")))) :: Nil);
             Assert.assertEq({expected = expected}, p);
             Assert.assertTrue(Anf.isAnf(Anf.program(p)))
     }
@@ -31,7 +30,7 @@ def testDeserializeDropsUnitParam(): Unit \ Assert =
         case Err(e) => Assert.assertTrueWithMsg(false, e)
         case Ok(p) =>
             let expected = Program(
-                Ast.Fragment.FunDecl(FunDecl("entry", Fun(Nil, Nil, Int(3)))) :: Nil);
+                Ast.Fragment.FunDecl(FunDecl("entry", Nil, Nil, Int(3))) :: Nil);
             Assert.assertEq({expected = expected}, p)
     }
 
@@ -56,9 +55,9 @@ def testDeserializeLetDefReference(): Unit \ Assert =
         case Ok(p) =>
             let expected = Program(
                 Ast.Fragment.FunDecl(FunDecl("useF",
-                    Fun(Nil,
+                    Nil,
                         LetStm(Let("f$4502", Var("foo"))) :: Nil,
-                        Call(Var("f$4502"), Int(3) :: Nil)))) :: Nil);
+                        Call(Var("f$4502"), Int(3) :: Nil))) :: Nil);
             Assert.assertEq({expected = expected}, p);
             Assert.assertTrue(Anf.isAnf(Anf.program(p)))
     }
@@ -73,9 +72,9 @@ def testDeserializeLetDefReferenceCurried(): Unit \ Assert =
         case Ok(p) =>
             let expected = Program(
                 Ast.Fragment.FunDecl(FunDecl("useF",
-                    Fun(Nil,
+                    Nil,
                         LetStm(Let("f$4502", Var("add"))) :: Nil,
-                        Var("f$4502")))) :: Nil);
+                        Var("f$4502"))) :: Nil);
             Assert.assertEq({expected = expected}, p);
             Assert.assertTrue(Anf.isAnf(Anf.program(p)))
     }
@@ -90,11 +89,11 @@ def testDeserializeKeepsUserLambda(): Unit \ Assert =
         case Ok(p) =>
             let expected = Program(
                 Ast.Fragment.FunDecl(FunDecl("useH",
-                    Fun(Nil,
+                    Nil,
                         LetStm(Let("h$3650",
-                            Lambda(Fun("x$3654" :: Nil, Nil,
+                            Lambda(FunDecl("lam$10$13", "x$3654" :: Nil, Nil,
                                 Call(Var("foo"), Var("x$3654") :: Nil))))) :: Nil,
-                        Call(Var("h$3650"), Int(1) :: Nil)))) :: Nil);
+                        Call(Var("h$3650"), Int(1) :: Nil))) :: Nil);
             Assert.assertEq({expected = expected}, p);
             Assert.assertTrue(Anf.isAnf(Anf.program(p)))
     }
@@ -108,7 +107,7 @@ def testDeserializeDumpFile(): Unit \ Assert + IO =
         case Ok(p) =>
             let Program(frags) = p;
             let names = List.map(f -> match f {
-                case Ast.Fragment.FunDecl(FunDecl(n, _)) => n
+                case Ast.Fragment.FunDecl(FunDecl(n, _, _, _)) => n
             }, frags);
             Assert.assertEq({expected = "add" :: "fact" :: "pick" :: "entry" :: Nil}, names);
             Assert.assertTrue(Anf.isAnf(Anf.program(p)))

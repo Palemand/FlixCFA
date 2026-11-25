@@ -9,6 +9,8 @@
 ///   - expr: `{"kind", "type", "eff", "loc", ...per-case fields...}`
 /// Vars/binders carry `"sym"` = `"name$id"` (unique per binding) -- used directly as
 /// DSL variable names, so alpha-renaming is already done by the compiler.
+/// Lambdas carry no sym; they get a unique label `lam$<line>$<col>` minted from
+/// their source `loc` (unique per source position).
 ///
 /// Supported subset: Cst, Var, Lambda, ApplyClo, ApplyDef, ApplyLocalDef, ApplySig
 /// (operators), Unary/Binary (bool ops), IfThenElse, Ascribe, Let, LocalDef, Stm,
@@ -22,13 +24,12 @@ mod Deserialize {
     import java.io.IOException
 
     use Util.Json.Json
-    use Util.Json.Json.{JArray, JObject, JString, JBool}
+    use Util.Json.Json.{JArray, JObject, JString, JBool, JNumber}
     use Result.{Ok, Err}
     use Option.{Some, None}
-    use Ast.{Program, Fragment, FunDecl, Fun, Statement, Let, Expr, UnOp, BinOp}
+    use Ast.{Program, Fragment, FunDecl, Statement, Let, Expr, UnOp, BinOp}
     use Ast.Program.Program
     use Ast.FunDecl.FunDecl
-    use Ast.Fun.Fun
     use Ast.Let.Let
     use Ast.Expr.{Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse}
     use Ast.Statement.{LetStm, FunDeclStm}
@@ -156,7 +157,7 @@ mod Deserialize {
                 match r2(paramSyms(fparams), fieldAs(d, "body", flattenBody)) {
                     case Err(e) => Err(e)
                     case Ok((params, (stmts, tail))) =>
-                        Ok(Ast.Fragment.FunDecl(FunDecl(name, Fun(params, stmts, tail))))
+                        Ok(Ast.Fragment.FunDecl(FunDecl(name, params, stmts, tail)))
                 }
         }
 
@@ -191,7 +192,7 @@ mod Deserialize {
                 andThen(fieldAs(j, "body", flattenBody), outer ->
                     let (innerStmts, innerTail) = inner;
                     let (rest, tail) = outer;
-                    Ok((FunDeclStm(FunDecl(name, Fun(params, innerStmts, innerTail))) :: rest, tail)))))))
+                    Ok((FunDeclStm(FunDecl(name, params, innerStmts, innerTail)) :: rest, tail)))))))
             case Ok("Stm") =>
                 andThen(arrField(j, "exps"), exps ->
                 andThen(fieldAs(j, "exp", flattenBody), restTail ->
@@ -261,14 +262,34 @@ mod Deserialize {
                 }
         }
 
-    /// `Lambda` nodes are curried (one fparam each); flatten nested lambdas.
+    ///
+    /// `Lambda` nodes are curried (one fparam each); flatten nested lambdas into
+    /// one n-ary `FunDecl`. The label is minted from the outermost Lambda node's
+    /// source location: `lam$<line>$<col>` (locs are unique per source position).
+    ///
     def lambdaFromJson(j: Json): Result[String, Expr] =
-        match collectLambda(j, Nil) {
+        match r2(lamIdFromLoc(j), collectLambda(j, Nil)) {
             case Err(e) => Err(e)
-            case Ok((params, bodyJ)) =>
+            case Ok((label, (params, bodyJ))) =>
                 match flattenBody(bodyJ) {
                     case Err(e) => Err(e)
-                    case Ok((stmts, tail)) => Ok(Lambda(Fun(params, stmts, tail)))
+                    case Ok((stmts, tail)) => Ok(Lambda(FunDecl(label, params, stmts, tail)))
+                }
+        }
+
+    /// Mints a lambda label `lam$<line>$<col>` from the node's `loc.start` coordinates.
+    def lamIdFromLoc(j: Json): Result[String, String] =
+        match fieldAs(j, "loc", l -> arrField(l, "start")) {
+            case Err(e) => Err(e)
+            case Ok(v) =>
+                match Vector.toList(v) {
+                    case JNumber(line) :: JNumber(col) :: Nil =>
+                        match (BigDecimal.tryToInt32(line), BigDecimal.tryToInt32(col)) {
+                            case (Some(l), Some(c)) =>
+                                Ok("lam$" + Int32.toString(l) + "$" + Int32.toString(c))
+                            case _ => errAt(j, "lambda loc coordinates are not integers")
+                        }
+                    case _ => errAt(j, "lambda loc.start is not a [line, col] pair")
                 }
         }
 

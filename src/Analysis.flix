@@ -1,4 +1,4 @@
-use Ast.Expr.Var
+use Ast.Expr.{Lambda, Var, Unary, Binary, Call, IfThenElse}
 use Ast.FunDecl.FunDecl
 use Ast.Program.Program
 use Ast.Program
@@ -21,12 +21,17 @@ def solver(program: Ast.Program): Vector[(String, String)] =
         PosFun(y, c) :- PosFun(y, eret), Call(c), PosFun(f, e), Ret(eret, f).
     };
     let facts = collectFactsProgram(program);
-    let fdecls = inject fst (facts) into FunDecl/1;
-    let lets = inject snd (facts) into Let/2;
-    let x = query rules, fdecls, lets select (x,y) from PosFun(x,y);
+    let decls = List.foldLeft((acc, x) -> match x {case Fact.FunDecl(str) => str :: acc case _ => acc}, List.empty(), facts);
+    let lets = List.foldLeft((acc, x) -> match x {case Fact.Let(str, str2) => (str, str2) :: acc case _ => acc}, List.empty(), facts);
+    let calls = List.foldLeft((acc, x) -> match x {case Fact.Call(str) => str :: acc case _ => acc}, List.empty(), facts);
+    let formals = List.foldLeft((acc, x) -> match x {case Fact.Formal(str, str2, i) => (str, str2, i) :: acc case _ => acc}, List.empty(), facts);
+    let actuals = List.foldLeft((acc, x) -> match x {case Fact.Actual(str, str2, i) => (str, str2, i) :: acc case _ => acc}, List.empty(), facts);
+    let rets = List.foldLeft((acc, x) -> match x {case Fact.Ret(str, str2) => (str, str2) :: acc case _ => acc}, List.empty(), facts);
+    let dfacts = inject decls, lets, calls, formals, actuals, rets into FunDecl/1, Let/2, Call/1, Formal/3, Actual/3, Ret/2;
+    let x = query rules, dfacts select (x,y) from PosFun(x,y);
     x
 
-enum Facts {
+enum Fact with Eq, Order, ToString {
     case FunDecl(String)
     case Let(String, String)
     case Call(String)
@@ -35,48 +40,51 @@ enum Facts {
     case Ret(String, String)
 }
 
-
-def collectFactsStm(stm: Ast.Statement): (Set[String], Set[(String, String)]) =
-    match stm {
-        case Ast.Statement.LetStm(Ast.Let.Let(str, expr) ) => 
-            let exprmatch = match expr {
-                case Var(s) => s
-                case e => "${e}"
-            };
-            (Set.empty(), Set#{(str, exprmatch)})
-        case Ast.Statement.FunDeclStm(_ ) => ??? //todo
+/// Collects facts from inside an expression: nested lambdas contribute their
+/// own FunDecl facts (recursively), so a lambda buried in a call argument or a
+/// branch is not lost.
+def collectFactsExpr(expr: Ast.Expr): List[Fact] =
+    match expr {
+        case Lambda(fd)          => collectFactsFDecl(fd)
+        case Unary(_, e)         => collectFactsExpr(e)
+        case Binary(e1, _, e2)   => collectFactsExpr(e1) ++ collectFactsExpr(e2)
+        case Call(f, args)       => collectFactsExpr(f) ++ List.flatMap(collectFactsExpr, args)
+        case IfThenElse(c, a, b) => collectFactsExpr(c) ++ collectFactsExpr(a) ++ collectFactsExpr(b)
+        case _                    => Nil
     }
 
-def collectFactsFDecl(fdecl: Ast.FunDecl): (Set[String], Set[(String, String)]) =
-    let Ast.FunDecl.FunDecl(funname, Ast.Fun.Fun(_params, stms, _ret)) = fdecl;
-    let (funs, lets) = List.foldLeft((
-        (acc, a) -> 
-            let (funs, lets) = collectFactsStm(a);
-            let (accfuns, acclets) = acc;
-            (Set.union(funs, accfuns), Set.union(lets, acclets))
-    ), (Set.empty(), Set.empty()), stms);
-    (Set.union(funs, Set#{funname}), lets)
+def collectFactsStm(stm: Ast.Statement): List[Fact] =
+    match stm {
+        case Ast.Statement.LetStm(Ast.Let.Let(str, expr)) =>
+            let head = match expr {
+                case Var(s) => Fact.Let(str, s)
+                case Lambda(FunDecl(label, _, _, _)) => Fact.Let(str, label)
+                case e => Fact.Let(str, "${e}")
+            };
+            head :: collectFactsExpr(expr)
+
+        case Ast.Statement.FunDeclStm(fdecl) => collectFactsFDecl(fdecl)
+    }
+
+def collectFactsFDecl(fdecl: Ast.FunDecl): List[Fact] =
+    let Ast.FunDecl.FunDecl(funname, _params, stms, ret) = fdecl;
+    Fact.FunDecl(funname) :: (List.flatMap(collectFactsStm, stms) ++ collectFactsExpr(ret))
 
 
-def collectFactsFragment(fragment: Ast.Fragment): (Set[String], Set[(String, String)]) =
+def collectFactsFragment(fragment: Ast.Fragment): List[Fact] =
     match fragment {
         case Ast.Fragment.FunDecl(fdecl) => collectFactsFDecl(fdecl)
     }
 
 //recursive decent
-def collectFactsProgram(program: Program): (Set[String], Set[(String, String)]) = 
+def collectFactsProgram(program: Program): List[Fact] = 
     let Program(lst) = program;
-    let x = List.map(collectFactsFragment, lst);
-    List.foldLeft((
-        (acc, a) -> 
-            let (funs, lets) = a;
-            let (accfuns, acclets) = acc;
-            (Set.union(funs, accfuns), Set.union(lets, acclets))
-    ), (Set.empty(), Set.empty()), x)
+    let x = List.flatMap(collectFactsFragment, lst);
+    x
 
-def printFacts(facts: (Set[String], Set[(String, String)])): Unit \ IO =
-    println("Fdecls\n");
-    Set.forEach(println, fst(facts));
-    println("Lets\n");
-    Set.forEach(x -> println("let ${fst(x)} = ${snd(x)};"), snd(facts));
-    ()
+// def printFacts(facts: (List[String], List[(String, String)])): Unit \ IO =
+//     println("Fdecls\n");
+//     List.forEach(println, fst(facts));
+//     println("Lets\n");
+//     List.forEach(x -> println("let ${fst(x)} = ${snd(x)};"), snd(facts));
+//     ()
