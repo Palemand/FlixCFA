@@ -68,7 +68,7 @@ def collectFactsStm(stm: Ast.Statement): List[Fact] =
 
 def collectFactsFDecl(fdecl: Ast.FunDecl): List[Fact] =
     let Ast.FunDecl.FunDecl(funname, _params, stms, ret) = fdecl;
-    Fact.FunDecl(funname) :: (List.flatMap(collectFactsStm, stms) ++ collectFactsExpr(ret))
+    Fact.FunDecl(funname) :: (List.flatMap(collectFactsStm, stms) ++ collectFactsExpr(ret)) ++ Fact.Ret("${ret}", funname) 
 
 
 def collectFactsFragment(fragment: Ast.Fragment): List[Fact] =
