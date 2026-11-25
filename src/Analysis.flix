@@ -48,28 +48,31 @@ def collectFactsExpr(expr: Ast.Expr): List[Fact] =
         case Lambda(fd)          => collectFactsFDecl(fd)
         case Unary(_, e)         => collectFactsExpr(e)
         case Binary(e1, _, e2)   => collectFactsExpr(e1) ++ collectFactsExpr(e2)
-        case Call(f, args)       => collectFactsExpr(f) ++ List.flatMap(collectFactsExpr, args)
-        case IfThenElse(c, a, b) => collectFactsExpr(c) ++ collectFactsExpr(a) ++ collectFactsExpr(b)
+        case Call(f, args)       => collectFactsExpr(f) 
+                                    ++ List.flatMap(collectFactsExpr, args) 
+                                    ++ List.mapWithIndex((i, a) -> Fact.Actual(Ast.exprToString(f), Ast.exprToString(a), i), args)
+        case IfThenElse(c, ifb, elb) => collectFactsExpr(c) ++ collectFactsExpr(a) ++ collectFactsExpr(b)
         case _                    => Nil
     }
 
 def collectFactsStm(stm: Ast.Statement): List[Fact] =
     match stm {
+        case Ast.Statement.LetStm(Ast.Let.Let(str, Ast.Expr.IfThenElse(_, ifb, elb))) =>
+            Fact.Let(str, Ast.exprToString(ifb)) :: 
+            Fact.Let(str, Ast.exprToString(elb)) :: List.empty()
         case Ast.Statement.LetStm(Ast.Let.Let(str, expr)) =>
-            let head = match expr {
-                case Var(s) => Fact.Let(str, s)
-                case Lambda(FunDecl(label, _, _, _)) => Fact.Let(str, label)
-                case e => Fact.Let(str, "${e}")
-            };
-            head :: collectFactsExpr(expr)
-
+            Fact.Let(str, Ast.exprToString(expr)) :: collectFactsExpr(expr)
         case Ast.Statement.FunDeclStm(fdecl) => collectFactsFDecl(fdecl)
     }
 
 def collectFactsFDecl(fdecl: Ast.FunDecl): List[Fact] =
-    let Ast.FunDecl.FunDecl(funname, _params, stms, ret) = fdecl;
-    Fact.FunDecl(funname) :: (List.flatMap(collectFactsStm, stms) ++ collectFactsExpr(ret)) ++ Fact.Ret("${ret}", funname) 
-
+    let Ast.FunDecl.FunDecl(funname, params, stms, ret) = fdecl;
+    let pfacts = params |> List.mapWithIndex((i, p) -> Fact.Formal(p, funname, i));
+    Fact.Ret(Ast.exprToString(ret), funname) 
+        :: Fact.FunDecl(funname) 
+        :: (List.flatMap(collectFactsStm, stms) 
+        ++ collectFactsExpr(ret)) 
+        ++ pfacts
 
 def collectFactsFragment(fragment: Ast.Fragment): List[Fact] =
     match fragment {
@@ -82,9 +85,6 @@ def collectFactsProgram(program: Program): List[Fact] =
     let x = List.flatMap(collectFactsFragment, lst);
     x
 
-// def printFacts(facts: (List[String], List[(String, String)])): Unit \ IO =
-//     println("Fdecls\n");
-//     List.forEach(println, fst(facts));
-//     println("Lets\n");
-//     List.forEach(x -> println("let ${fst(x)} = ${snd(x)};"), snd(facts));
-//     ()
+def printFacts(facts: List[Fact]): Unit \ IO =
+    println("Fdecls\n");
+    List.forEach(println, facts)

@@ -14,8 +14,7 @@ def run_json(): Unit \ IO + Abort + Sys.Env =
         case Err(_t) => Abort.abort(RichString.text("?"))
     };
     println(solver(anf))
-
-
+ 
 
 
 
@@ -25,6 +24,6 @@ def testing(): Unit \ IO + Abort =
         case Ok(p) => p
         case Err(_t) => Abort.abort(RichString.text("?"))
     };
-    // printFacts(collectFactsProgram(prg2));
+    printFacts(collectFactsProgram(prg2));
     println("____");
     println(solver(prg2))

@@ -32,6 +32,14 @@ mod Ast {
         case IfThenElse (Expr, Expr, Expr)
     }
 
+    pub def exprToString(exp: Expr): String = 
+        match exp {
+            case Expr.Var(s) => s
+            case Expr.Lambda(FunDecl.FunDecl(label, _, _, _)) => label
+            case e => "${e}"
+        }
+
+
     pub enum UnOp with Eq, Order, ToString {
         case Not, Neg
     }
