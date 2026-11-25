@@ -49,8 +49,20 @@ pub mod Anf {
     ///
     pub def program(p: Program): Program =
         let Program(frags) = p;
-        let (out, _) = anfFrags((0, Map.empty()), frags);
+        let st0 = registerTopLevel((0, Map.empty()), frags);
+        let (out, _) = anfFrags(st0, frags);
         Program(out)
+
+    /// Pre-registers every top-level def name with a fresh name in the env, so
+    /// that references to top-level defs (which use the same plain name, e.g.
+    /// ApplyDef targets) are renamed consistently with their FunDecl binder.
+    def registerTopLevel(st: St, frags: List[Fragment]): St =
+        match frags {
+            case Nil => st
+            case Ast.Fragment.FunDecl(FunDecl(name, _, _, _)) :: rest =>
+                let (name1, st1) = nextFresh(st, name);
+                registerTopLevel(extendEnv(st1, name, name1), rest)
+        }
 
     /// Convenience wrapper for tests: normalize a single expression.
     pub def expr(e: Expr): (List[Let], Expr) =
@@ -69,8 +81,9 @@ pub mod Anf {
     def anfFragment(st: St, frag: Fragment): (Fragment, St) =
         match frag {
             case Ast.Fragment.FunDecl(FunDecl(name, params, stmts, tail)) =>
-                let (name1, st1) = nextFresh(st, name);
-                let (params1, stmts1, tail1, st2) = anfFunBody(st1, params, stmts, tail);
+                let (_, env) = st;
+                let name1 = lookup(env, name);
+                let (params1, stmts1, tail1, st2) = anfFunBody(st, params, stmts, tail);
                 (Ast.Fragment.FunDecl(FunDecl(name1, params1, stmts1, tail1)), st2)
         }
 

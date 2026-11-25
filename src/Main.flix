@@ -21,7 +21,7 @@ def run_json(): Unit \ IO + Abort + Sys.Env =
 def testing(): Unit \ IO + Abort =
     let prg = Deserialize.programFromJsonFile("build/asts/json/examples/example3.flix.json");
     let prg2 = match prg {
-        case Ok(p) => p
+        case Ok(p) => Anf.program(p)
         case Err(_t) => Abort.abort(RichString.text("?"))
     };
     printFacts(collectFactsProgram(prg2));

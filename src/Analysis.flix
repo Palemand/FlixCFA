@@ -6,28 +6,31 @@ use Ast.Program
 def solver(program: Ast.Program): Vector[(String, String)] =
     let rules = #{
         //fact forms
-        // FunDecl(x)
-        // Let(x, e)
-        // Call(c)
-        // Formal(a, f, i)
-        // Actual(e, c, i)
-        // Ret(r, f)
+        // FunDecl(l)        -- l is a function label
+        // Let(x, e)         -- let x = e, where e is a var name or lambda label
+        // Call(c)           -- c is a call site (the let binder of the call)
+        // Callee(c, g)      -- at call site c the callee expression is g
+        // Formal(a, f, i)   -- a is the i-th formal parameter of function f
+        // Actual(c, e, i)   -- e is the i-th actual argument at call site c
+        // Ret(r, f)         -- r is the return expression of function f
 
-        PosFun(x, x) :- FunDecl(x). //fundecls 
-        PosFun(y, x) :- Let(x, e), PosFun(y, e). //let-bindings (let x = e;) 
+        PosFun(x, x) :- FunDecl(x). //function labels point to themselves
+        PosFun(y, x) :- Let(x, e), PosFun(y, e). //let-bindings (let x = e;)
 
-
-        PosFun(y, afi) :- PosFun(y, ei), PosFun(f, e), Formal(afi, f, i), Actual(ei, c, i), Call(c).
-        PosFun(y, c) :- PosFun(y, eret), Call(c), PosFun(f, e), Ret(eret, f).
+        //argument flow: the i-th actual at c flows into the i-th formal of every lambda g points to
+        PosFun(a, o) :- Call(c), Callee(c, g), PosFun(f, g), Formal(a, f, i), Actual(c, e, i), PosFun(o, e).
+        //return flow: the return value of every lambda g points to flows back to call site c
+        PosFun(c, o) :- Call(c), Callee(c, g), PosFun(f, g), Ret(r, f), PosFun(o, r).
     };
     let facts = collectFactsProgram(program);
     let decls = List.foldLeft((acc, x) -> match x {case Fact.FunDecl(str) => str :: acc case _ => acc}, List.empty(), facts);
     let lets = List.foldLeft((acc, x) -> match x {case Fact.Let(str, str2) => (str, str2) :: acc case _ => acc}, List.empty(), facts);
     let calls = List.foldLeft((acc, x) -> match x {case Fact.Call(str) => str :: acc case _ => acc}, List.empty(), facts);
+    let callees = List.foldLeft((acc, x) -> match x {case Fact.Callee(str, str2) => (str, str2) :: acc case _ => acc}, List.empty(), facts);
     let formals = List.foldLeft((acc, x) -> match x {case Fact.Formal(str, str2, i) => (str, str2, i) :: acc case _ => acc}, List.empty(), facts);
     let actuals = List.foldLeft((acc, x) -> match x {case Fact.Actual(str, str2, i) => (str, str2, i) :: acc case _ => acc}, List.empty(), facts);
     let rets = List.foldLeft((acc, x) -> match x {case Fact.Ret(str, str2) => (str, str2) :: acc case _ => acc}, List.empty(), facts);
-    let dfacts = inject decls, lets, calls, formals, actuals, rets into FunDecl/1, Let/2, Call/1, Formal/3, Actual/3, Ret/2;
+    let dfacts = inject decls, lets, calls, callees, formals, actuals, rets into FunDecl/1, Let/2, Call/1, Callee/2, Formal/3, Actual/3, Ret/2;
     let x = query rules, dfacts select (x,y) from PosFun(x,y);
     x
 
@@ -35,6 +38,7 @@ enum Fact with Eq, Order, ToString {
     case FunDecl(String)
     case Let(String, String)
     case Call(String)
+    case Callee(String, String)
     case Formal(String, String, Int32)
     case Actual(String, String, Int32)
     case Ret(String, String)
@@ -42,26 +46,38 @@ enum Fact with Eq, Order, ToString {
 
 /// Collects facts from inside an expression: nested lambdas contribute their
 /// own FunDecl facts (recursively), so a lambda buried in a call argument or a
-/// branch is not lost.
+/// branch is not lost. Call sites themselves are collected in collectFactsStm,
+/// where the let binder gives the site its unique name.
 def collectFactsExpr(expr: Ast.Expr): List[Fact] =
     match expr {
         case Lambda(fd)          => collectFactsFDecl(fd)
         case Unary(_, e)         => collectFactsExpr(e)
         case Binary(e1, _, e2)   => collectFactsExpr(e1) ++ collectFactsExpr(e2)
-        case Call(f, args)       => collectFactsExpr(f) 
-                                    ++ List.flatMap(collectFactsExpr, args) 
-                                    ++ List.mapWithIndex((i, a) -> Fact.Actual(Ast.exprToString(f), Ast.exprToString(a), i), args)
-        case IfThenElse(c, ifb, elb) => collectFactsExpr(c) ++ collectFactsExpr(a) ++ collectFactsExpr(b)
+        case Call(f, args)       => collectFactsExpr(f) ++ List.flatMap(collectFactsExpr, args)
+        case IfThenElse(c, a, b) => collectFactsExpr(c) ++ collectFactsExpr(a) ++ collectFactsExpr(b)
         case _                    => Nil
     }
 
 def collectFactsStm(stm: Ast.Statement): List[Fact] =
     match stm {
-        case Ast.Statement.LetStm(Ast.Let.Let(str, Ast.Expr.IfThenElse(_, ifb, elb))) =>
-            Fact.Let(str, Ast.exprToString(ifb)) :: 
-            Fact.Let(str, Ast.exprToString(elb)) :: List.empty()
-        case Ast.Statement.LetStm(Ast.Let.Let(str, expr)) =>
-            Fact.Let(str, Ast.exprToString(expr)) :: collectFactsExpr(expr)
+        // let c = g(a1, ..., an);  -- the binder c is the call site
+        case Ast.Statement.LetStm(Ast.Let.Let(c, Call(f, args))) =>
+            Fact.Call(c)
+            :: Fact.Callee(c, Ast.exprToString(f))
+            :: List.mapWithIndex((i, a) -> Fact.Actual(c, Ast.exprToString(a), i), args)
+            ++ collectFactsExpr(Call(f, args))
+        // let x = if c then a else b;  -- post-ANF the branches are atomic
+        case Ast.Statement.LetStm(Ast.Let.Let(x, IfThenElse(c, a, b))) =>
+            Fact.Let(x, Ast.exprToString(a))
+            :: Fact.Let(x, Ast.exprToString(b))
+            :: collectFactsExpr(IfThenElse(c, a, b))
+        case Ast.Statement.LetStm(Ast.Let.Let(x, e)) =>
+            let head = match e {
+                case Var(_)     => Fact.Let(x, Ast.exprToString(e)) :: Nil
+                case Lambda(_) => Fact.Let(x, Ast.exprToString(e)) :: Nil
+                case _           => Nil
+            };
+            head ++ collectFactsExpr(e)
         case Ast.Statement.FunDeclStm(fdecl) => collectFactsFDecl(fdecl)
     }
 
