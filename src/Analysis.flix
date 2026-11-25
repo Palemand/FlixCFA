@@ -14,15 +14,15 @@ def solver(program: Ast.Program): Vector[(String, String)] =
         // Actual(c, e, i)   -- e is the i-th actual argument at call site c
         // Ret(r, f)         -- r is the return expression of function f
         //
-        // PosFun(x, y) means "x points to y" (x ~~> y), consistently in all rules.
+        // PosFun(x, y) means "x ∈ [[y]]" (y points to x), consistently in all rules.
 
-        PosFun(x, x) :- FunDecl(x). //function labels point to themselves
-        PosFun(x, y) :- Let(x, e), PosFun(e, y). //let-bindings: let x = e; e ~~> y implies x ~~> y
+        PosFun(x, x) :- FunDecl(x). //function labels are their own value
+        PosFun(y, x) :- Let(x, e), PosFun(y, e). //let-bindings: let x = e; y ∈ [[e]] implies y ∈ [[x]]
 
         //argument flow: the i-th actual at c flows into the i-th formal of every lambda g points to
-        PosFun(a, o) :- Call(c), Callee(c, g), PosFun(g, f), Formal(a, f, i), Actual(c, e, i), PosFun(e, o).
+        PosFun(o, a) :- Call(c), Callee(c, g), PosFun(f, g), Formal(a, f, i), Actual(c, e, i), PosFun(o, e).
         //return flow: the return value of every lambda g points to flows back to call site c
-        PosFun(c, o) :- Call(c), Callee(c, g), PosFun(g, f), Ret(r, f), PosFun(r, o).
+        PosFun(o, c) :- Call(c), Callee(c, g), PosFun(f, g), Ret(r, f), PosFun(o, r).
     };
     let facts = collectFactsProgram(program);
     let decls = List.foldLeft((acc, x) -> match x {case Fact.FunDecl(str) => str :: acc case _ => acc}, List.empty(), facts);
