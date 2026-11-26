@@ -1,9 +1,7 @@
-use Ast.Expr.{Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse}
-use Ast.Statement.{LetStm, FunDeclStm}
+use Ast.SurfaceExpr.{Let, LocalDef, Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse}
 use Ast.{BinOp, UnOp}
-use Ast.Program.Program
-use Ast.FunDecl.FunDecl
-use Ast.Let.Let
+use Ast.SurfaceProgram.SurfaceProgram
+use Ast.SurfaceFunDecl.SurfaceFunDecl
 use Result.{Ok, Err}
 
 // A minimal dump of `def add(x: Int32, y: Int32): Int32 = x + y`
@@ -14,10 +12,10 @@ def testDeserializeSmall(): Unit \ Assert =
     match Deserialize.programFromJsonString(json) {
         case Err(e) => Assert.assertTrueWithMsg(false, e)
         case Ok(p) =>
-            let expected = Program(
-                Ast.Fragment.FunDecl(FunDecl("add",
-                    "x$1" :: "y$2" :: Nil, Nil,
-                        Binary(Var("x$1"), BinOp.Add, Var("y$2")))) :: Nil);
+            let expected = SurfaceProgram(
+                SurfaceFunDecl("add",
+                    "x$1" :: "y$2" :: Nil,
+                    Binary(Var("x$1"), BinOp.Add, Var("y$2"))) :: Nil);
             Assert.assertEq({expected = expected}, p);
             Assert.assertTrue(Anf.isAnf(Anf.program(p)))
     }
@@ -29,8 +27,8 @@ def testDeserializeDropsUnitParam(): Unit \ Assert =
     match Deserialize.programFromJsonString(json) {
         case Err(e) => Assert.assertTrueWithMsg(false, e)
         case Ok(p) =>
-            let expected = Program(
-                Ast.Fragment.FunDecl(FunDecl("entry", Nil, Nil, Int(3))) :: Nil);
+            let expected = SurfaceProgram(
+                SurfaceFunDecl("entry", Nil, Int(3)) :: Nil);
             Assert.assertEq({expected = expected}, p)
     }
 
@@ -53,10 +51,9 @@ def testDeserializeLetDefReference(): Unit \ Assert =
     match Deserialize.programFromJsonString(json) {
         case Err(e) => Assert.assertTrueWithMsg(false, e)
         case Ok(p) =>
-            let expected = Program(
-                Ast.Fragment.FunDecl(FunDecl("useF",
-                    Nil,
-                        LetStm(Let("f$4502", Var("foo"))) :: Nil,
+            let expected = SurfaceProgram(
+                SurfaceFunDecl("useF", Nil,
+                    Let("f$4502", Var("foo"),
                         Call(Var("f$4502"), Int(3) :: Nil))) :: Nil);
             Assert.assertEq({expected = expected}, p);
             Assert.assertTrue(Anf.isAnf(Anf.program(p)))
@@ -70,11 +67,9 @@ def testDeserializeLetDefReferenceCurried(): Unit \ Assert =
     match Deserialize.programFromJsonString(json) {
         case Err(e) => Assert.assertTrueWithMsg(false, e)
         case Ok(p) =>
-            let expected = Program(
-                Ast.Fragment.FunDecl(FunDecl("useF",
-                    Nil,
-                        LetStm(Let("f$4502", Var("add"))) :: Nil,
-                        Var("f$4502"))) :: Nil);
+            let expected = SurfaceProgram(
+                SurfaceFunDecl("useF", Nil,
+                    Let("f$4502", Var("add"), Var("f$4502"))) :: Nil);
             Assert.assertEq({expected = expected}, p);
             Assert.assertTrue(Anf.isAnf(Anf.program(p)))
     }
@@ -87,12 +82,11 @@ def testDeserializeKeepsUserLambda(): Unit \ Assert =
     match Deserialize.programFromJsonString(json) {
         case Err(e) => Assert.assertTrueWithMsg(false, e)
         case Ok(p) =>
-            let expected = Program(
-                Ast.Fragment.FunDecl(FunDecl("useH",
-                    Nil,
-                        LetStm(Let("h$3650",
-                            Lambda(FunDecl("lam$10$13", "x$3654" :: Nil, Nil,
-                                Call(Var("foo"), Var("x$3654") :: Nil))))) :: Nil,
+            let expected = SurfaceProgram(
+                SurfaceFunDecl("useH", Nil,
+                    Let("h$3650",
+                        Lambda(SurfaceFunDecl("lam$10$13", "x$3654" :: Nil,
+                            Call(Var("foo"), Var("x$3654") :: Nil))),
                         Call(Var("h$3650"), Int(1) :: Nil))) :: Nil);
             Assert.assertEq({expected = expected}, p);
             Assert.assertTrue(Anf.isAnf(Anf.program(p)))
@@ -105,10 +99,82 @@ def testDeserializeDumpFile(): Unit \ Assert + IO =
     match Deserialize.programFromJsonFile("../dslsample/build/asts/json/src/Main.flix.json") {
         case Err(e) => Assert.assertTrueWithMsg(false, e)
         case Ok(p) =>
-            let Program(frags) = p;
-            let names = List.map(f -> match f {
-                case Ast.Fragment.FunDecl(FunDecl(n, _, _, _)) => n
-            }, frags);
+            let SurfaceProgram(defs) = p;
+            let names = List.map(d -> match d {
+                case SurfaceFunDecl(n, _, _) => n
+            }, defs);
             Assert.assertEq({expected = "add" :: "fact" :: "pick" :: "entry" :: Nil}, names);
             Assert.assertTrue(Anf.isAnf(Anf.program(p)))
+    }
+
+// A `let` inside an if-branch: rejected before the two-layer AST
+// ("unsupported expression kind [kind=Let ...]"), now kept in place.
+// JSON below is the real dump of
+//   def foo(): Int32 = if (true) { let x = 4; x } else { 2 }
+@Test
+def testDeserializeLetInIf(): Unit \ Assert =
+    let json = "{\"source\":\"t.flix\",\"defs\":[{\"name\":\"foo\",\"loc\":{\"start\":[1,5],\"end\":[1,8]},\"annotations\":[],\"modifiers\":[\"Public\"],\"tparams\":[],\"fparams\":[{\"sym\":\"_unit$329\",\"name\":\"_unit\",\"type\":\"Unit\",\"loc\":{\"start\":[1,8],\"end\":[1,10]}}],\"retType\":\"Int32\",\"eff\":\"Pure\",\"scheme\":\"Unit -> Int32\",\"body\":{\"kind\":\"IfThenElse\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[1,20],\"end\":[1,57]},\"cond\":{\"kind\":\"Cst\",\"type\":\"Bool\",\"eff\":\"Pure\",\"loc\":{\"start\":[1,24],\"end\":[1,28]},\"value\":\"true\"},\"then\":{\"kind\":\"Let\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[1,32],\"end\":[1,44]},\"bnd\":{\"sym\":\"x$369\",\"name\":\"x\",\"type\":\"Int32\",\"loc\":{\"start\":[1,36],\"end\":[1,37]}},\"value\":{\"kind\":\"Cst\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[1,40],\"end\":[1,41]},\"value\":\"4i32\"},\"body\":{\"kind\":\"Var\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[1,43],\"end\":[1,44]},\"sym\":\"x$369\",\"name\":\"x\"}},\"else\":{\"kind\":\"Cst\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[1,54],\"end\":[1,55]},\"value\":\"2i32\"}}}]}";
+    match Deserialize.programFromJsonString(json) {
+        case Err(e) => Assert.assertTrueWithMsg(false, e)
+        case Ok(p) =>
+            let expected = SurfaceProgram(
+                SurfaceFunDecl("foo", Nil,
+                    IfThenElse(Bool(true),
+                        Let("x$369", Int(4), Var("x$369")),
+                        Int(2))) :: Nil);
+            Assert.assertEq({expected = expected}, p);
+            Assert.assertTrue(Anf.isAnf(Anf.program(p)))
+    }
+
+// A recursive local def; `ApplyLocalDef` targets are the binder sym (`g$373`).
+// JSON below is the real dump of
+//   def m(): Int32 = {
+//       def g(n: Int32): Int32 = if (n <= 0) 0 else g(n - 1);
+//       g(3)
+//   }
+@Test
+def testDeserializeLocalDef(): Unit \ Assert =
+    let json = "{\"source\":\"t.flix\",\"defs\":[{\"name\":\"m\",\"loc\":{\"start\":[3,5],\"end\":[3,6]},\"annotations\":[],\"modifiers\":[\"Public\"],\"tparams\":[],\"fparams\":[{\"sym\":\"_unit$371\",\"name\":\"_unit\",\"type\":\"Unit\",\"loc\":{\"start\":[3,6],\"end\":[3,8]}}],\"retType\":\"Int32\",\"eff\":\"Pure\",\"scheme\":\"Unit -> Int32\",\"body\":{\"kind\":\"LocalDef\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[4,5],\"end\":[5,9]},\"bnd\":{\"sym\":\"g$373\",\"name\":\"g\",\"type\":\"Int32 -> Int32\",\"loc\":{\"start\":[4,9],\"end\":[4,10]}},\"annotations\":[],\"fparams\":[{\"sym\":\"n$376\",\"name\":\"n\",\"type\":\"Int32\",\"loc\":{\"start\":[4,11],\"end\":[4,19]}}],\"defBody\":{\"kind\":\"Ascribe\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[4,30],\"end\":[4,57]},\"exp\":{\"kind\":\"IfThenElse\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[4,30],\"end\":[4,57]},\"cond\":{\"kind\":\"ApplySig\",\"type\":\"Bool\",\"eff\":\"Pure\",\"loc\":{\"start\":[4,34],\"end\":[4,40]},\"target\":\"Order.lessEqual\",\"args\":[{\"kind\":\"Var\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[4,34],\"end\":[4,35]},\"sym\":\"n$376\",\"name\":\"n\"},{\"kind\":\"Cst\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[4,39],\"end\":[4,40]},\"value\":\"0i32\"}],\"traitTypeArg\":\"Int32\",\"typeArgs\":[],\"instType\":\"Int32 -> (Int32 -> Bool)\",\"pos\":\"NonTail\"},\"then\":{\"kind\":\"Cst\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[4,42],\"end\":[4,43]},\"value\":\"0i32\"},\"else\":{\"kind\":\"ApplyLocalDef\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[4,49],\"end\":[4,57]},\"target\":\"g$373\",\"args\":[{\"kind\":\"ApplySig\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[4,51],\"end\":[4,56]},\"target\":\"Sub.sub\",\"args\":[{\"kind\":\"Var\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[4,51],\"end\":[4,52]},\"sym\":\"n$376\",\"name\":\"n\"},{\"kind\":\"Cst\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[4,55],\"end\":[4,56]},\"value\":\"1i32\"}],\"traitTypeArg\":\"Int32\",\"typeArgs\":[],\"instType\":\"Int32 -> (Int32 -> Int32)\",\"pos\":\"NonTail\"}],\"arrowType\":\"Int32 -> Int32\",\"pos\":\"SelfTail\"}},\"expectedType\":\"Int32\",\"expectedEff\":null},\"body\":{\"kind\":\"ApplyLocalDef\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[5,5],\"end\":[5,9]},\"target\":\"g$373\",\"args\":[{\"kind\":\"Cst\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[5,7],\"end\":[5,8]},\"value\":\"3i32\"}],\"arrowType\":\"Int32 -> Int32\",\"pos\":\"OtherTail\"}}}]}";
+    match Deserialize.programFromJsonString(json) {
+        case Err(e) => Assert.assertTrueWithMsg(false, e)
+        case Ok(p) =>
+            let expected = SurfaceProgram(
+                SurfaceFunDecl("m", Nil,
+                    LocalDef("g$373", "n$376" :: Nil,
+                        IfThenElse(Binary(Var("n$376"), BinOp.Le, Int(0)),
+                            Int(0),
+                            Call(Var("g$373"), Binary(Var("n$376"), BinOp.Sub, Int(1)) :: Nil)),
+                        Call(Var("g$373"), Int(3) :: Nil))) :: Nil);
+            Assert.assertEq({expected = expected}, p);
+            Assert.assertTrue(Anf.isAnf(Anf.program(p)))
+    }
+
+// A statement sequence (`Stm`) becomes nested `_stmt` lets.
+// JSON below is the real dump of `def s(): Int32 = { u(); 5 }` (with `def u(): Unit = ()`).
+// Note: the call to the nullary `u` carries the synthetic unit argument.
+@Test
+def testDeserializeStm(): Unit \ Assert =
+    let json = "{\"source\":\"t.flix\",\"defs\":[{\"name\":\"s\",\"loc\":{\"start\":[12,5],\"end\":[12,6]},\"annotations\":[],\"modifiers\":[\"Public\"],\"tparams\":[],\"fparams\":[{\"sym\":\"_unit$409\",\"name\":\"_unit\",\"type\":\"Unit\",\"loc\":{\"start\":[12,6],\"end\":[12,8]}}],\"retType\":\"Int32\",\"eff\":\"Pure\",\"scheme\":\"Unit -> Int32\",\"body\":{\"kind\":\"Stm\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[13,5],\"end\":[14,6]},\"exps\":[{\"kind\":\"ApplyDef\",\"type\":\"Unit\",\"eff\":\"Pure\",\"loc\":{\"start\":[13,5],\"end\":[13,8]},\"target\":\"u\",\"args\":[{\"kind\":\"Cst\",\"type\":\"Unit\",\"eff\":\"Pure\",\"loc\":{\"start\":[13,6],\"end\":[13,8]},\"value\":\"()\"}],\"typeArgs\":[],\"instType\":\"Unit -> Unit\",\"pos\":\"NonTail\"}],\"exp\":{\"kind\":\"Cst\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[14,5],\"end\":[14,6]},\"value\":\"5i32\"}}}]}";
+    match Deserialize.programFromJsonString(json) {
+        case Err(e) => Assert.assertTrueWithMsg(false, e)
+        case Ok(p) =>
+            let expected = SurfaceProgram(
+                SurfaceFunDecl("s", Nil,
+                    Let("_stmt", Call(Var("u"), Unit :: Nil), Int(5))) :: Nil);
+            Assert.assertEq({expected = expected}, p);
+            Assert.assertTrue(Anf.isAnf(Anf.program(p)))
+    }
+
+// `Discard` becomes `let _stmt = e; ()`. A pure `discard` is rejected by the
+// compiler, so this JSON is hand-written in the dumper's shape
+// (`Discard` has a single field `exp`; see AstJsonDumper.scala).
+@Test
+def testDeserializeDiscard(): Unit \ Assert =
+    let json = "{\"source\":\"t.flix\",\"defs\":[{\"name\":\"d\",\"fparams\":[],\"body\":{\"kind\":\"Discard\",\"loc\":{\"start\":[1,1],\"end\":[1,2]},\"exp\":{\"kind\":\"Cst\",\"type\":\"Int32\",\"loc\":{\"start\":[1,1],\"end\":[1,2]},\"value\":\"7i32\"}}}]}";
+    match Deserialize.programFromJsonString(json) {
+        case Err(e) => Assert.assertTrueWithMsg(false, e)
+        case Ok(p) =>
+            let expected = SurfaceProgram(
+                SurfaceFunDecl("d", Nil, Let("_stmt", Int(7), Unit)) :: Nil);
+            Assert.assertEq({expected = expected}, p)
     }

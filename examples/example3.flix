@@ -1,3 +1,5 @@
+// tests that a function-parameter can have two function assigned,
+// and both of these functions are then found in the analysis.
 def bar(f: Int32 -> Int32): Int32 = 
     f(2)
 

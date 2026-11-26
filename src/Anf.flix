@@ -1,5 +1,5 @@
 ///
-/// ANF normalization for the DSL AST.
+/// ANF normalization: surface AST (`Ast.SurfaceProgram`) -> flat AST (`Ast.Program`).
 ///
 /// `program` transforms a program so that:
 ///   1. every binder (def name, parameter, let, local def) has a globally unique name
@@ -11,16 +11,25 @@
 ///   3. every let rhs is simple: atomic, or Unary/Binary/Call/IfThenElse
 ///      whose immediate subexpressions are all atomic.
 ///
+/// Surface `Let`s in nested positions (e.g. inside an if-branch or a call argument)
+/// are hoisted into the enclosing statement list; this is sound for the
+/// flow-insensitive analysis while the language has no effects. Surface `LocalDef`s
+/// become `FunDeclStm`s (the name is bound before the body, so recursion works).
+///
 /// The state threaded through the recursion is a pair `(counter, env)` where
-/// `env` maps original variable names to their fresh names. Free variables
+/// `env` maps original variable names to their fresh names. The counter is threaded
+/// globally; the env is restored on leaving a scope (let body, local def, lambda,
+/// top-level def), so binders never leak into sibling expressions. Free variables
 /// (e.g. references to top-level defs) pass through unchanged.
 ///
 pub mod Anf {
 
-    use Ast.{Program, Fragment, FunDecl, Statement, Let, Expr, UnOp, BinOp}
+    use Ast.{Program, Fragment, FunDecl, Statement, Let, Expr, SurfaceProgram, SurfaceFunDecl, SurfaceExpr}
     use Ast.Program.Program
     use Ast.FunDecl.FunDecl
     use Ast.Let.Let
+    use Ast.SurfaceProgram.SurfaceProgram
+    use Ast.SurfaceFunDecl.SurfaceFunDecl
     use Ast.Expr.{Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse}
     use Ast.Statement.{LetStm, FunDeclStm}
 
@@ -37,6 +46,12 @@ pub mod Anf {
         let (n, env) = st;
         (n, Map.insert(old, ren, env))
 
+    /// Leaves a scope: keeps the counter of `after`, restores the env of `before`.
+    def restoreEnv(after: St, before: St): St =
+        let (n, _) = after;
+        let (_, env) = before;
+        (n, env)
+
     /// Looks up the fresh name of `x`; free variables pass through unchanged.
     def lookup(env: Map[String, String], x: String): String =
         match Map.get(x, env) {
@@ -47,52 +62,50 @@ pub mod Anf {
     ///
     /// Normalizes a whole program to ANF.
     ///
-    pub def program(p: Program): Program =
-        let Program(frags) = p;
-        let st0 = registerTopLevel((0, Map.empty()), frags);
-        let (out, _) = anfFrags(st0, frags);
+    pub def program(p: SurfaceProgram): Program =
+        let SurfaceProgram(defs) = p;
+        let st0 = registerTopLevel((0, Map.empty()), defs);
+        let (out, _) = anfDefs(st0, defs);
         Program(out)
 
     /// Pre-registers every top-level def name with a fresh name in the env, so
     /// that references to top-level defs (which use the same plain name, e.g.
     /// ApplyDef targets) are renamed consistently with their FunDecl binder.
-    def registerTopLevel(st: St, frags: List[Fragment]): St =
-        match frags {
+    def registerTopLevel(st: St, defs: List[SurfaceFunDecl]): St =
+        match defs {
             case Nil => st
-            case Ast.Fragment.FunDecl(FunDecl(name, _, _, _)) :: rest =>
+            case SurfaceFunDecl(name, _, _) :: rest =>
                 let (name1, st1) = nextFresh(st, name);
                 registerTopLevel(extendEnv(st1, name, name1), rest)
         }
 
     /// Convenience wrapper for tests: normalize a single expression.
-    pub def expr(e: Expr): (List[Let], Expr) =
-        let (lets, t, _) = anfExpr((0, Map.empty()), e);
-        (lets, t)
+    pub def expr(e: SurfaceExpr): (List[Statement], Expr) =
+        let (stmts, t, _) = anfExpr((0, Map.empty()), e);
+        (stmts, t)
 
-    def anfFrags(st: St, frags: List[Fragment]): (List[Fragment], St) =
-        match frags {
+    def anfDefs(st: St, defs: List[SurfaceFunDecl]): (List[Fragment], St) =
+        match defs {
             case Nil => (Nil, st)
-            case f :: rest =>
-                let (f1, st1) = anfFragment(st, f);
-                let (rest1, st2) = anfFrags(st1, rest);
+            case d :: rest =>
+                let (f1, st1) = anfDef(st, d);
+                let (rest1, st2) = anfDefs(st1, rest);
                 (f1 :: rest1, st2)
         }
 
-    def anfFragment(st: St, frag: Fragment): (Fragment, St) =
-        match frag {
-            case Ast.Fragment.FunDecl(FunDecl(name, params, stmts, tail)) =>
-                let (_, env) = st;
-                let name1 = lookup(env, name);
-                let (params1, stmts1, tail1, st2) = anfFunBody(st, params, stmts, tail);
-                (Ast.Fragment.FunDecl(FunDecl(name1, params1, stmts1, tail1)), st2)
-        }
+    def anfDef(st: St, d: SurfaceFunDecl): (Fragment, St) =
+        let SurfaceFunDecl(name, params, body) = d;
+        let (_, env) = st;
+        let name1 = lookup(env, name);
+        let (params1, stmts1, tail1, st1) = anfFun(st, params, body);
+        (Ast.Fragment.FunDecl(FunDecl(name1, params1, stmts1, tail1)), restoreEnv(st1, st))
 
-    /// Normalizes the params/stmts/tail of a `FunDecl` body; fresh param names,
-    /// then the statement list and tail. The env must already contain the binders.
-    def anfFunBody(st: St, params: List[String], stmts: List[Statement], tail: Expr): (List[String], List[Statement], Expr, St) =
+    /// Normalizes a function: fresh param names, then the body.
+    /// The returned state's env still contains the params (callers restore it).
+    def anfFun(st: St, params: List[String], body: SurfaceExpr): (List[String], List[Statement], Expr, St) =
         let (params1, st1) = anfParams(st, params);
-        let (stmts1, tail1, st2) = anfStmts(st1, stmts, tail);
-        (params1, stmts1, tail1, st2)
+        let (stmts, tail, st2) = anfExpr(st1, body);
+        (params1, stmts, tail, st2)
 
     /// Renames each parameter to a fresh name; the resulting env maps old -> new.
     def anfParams(st: St, params: List[String]): (List[String], St) =
@@ -105,75 +118,68 @@ pub mod Anf {
                 (p1 :: ps1, (n, Map.insert(p, p1, env)))
         }
 
-    /// Normalizes a statement list followed by a tail expression.
-    /// Returns the flattened statements, the (atomic) tail, and the final state.
-    def anfStmts(st: St, stmts: List[Statement], tail: Expr): (List[Statement], Expr, St) =
-        let (out, st1) = anfStmtList(st, stmts);
-        let (lets, tail1, st2) = anfExpr(st1, tail);
-        (out ++ List.map(l -> LetStm(l), lets), tail1, st2)
-
-    def anfStmtList(st: St, stmts: List[Statement]): (List[Statement], St) =
-        match stmts {
-            case Nil => (Nil, st)
-            case LetStm(Let(x, e)) :: rest =>
-                let (lets, t, st1) = anfExpr(st, e);
-                let (x1, st2) = nextFresh(st1, x);
-                let (rest1, st3) = anfStmtList(extendEnv(st2, x, x1), rest);
-                (List.map(l -> LetStm(l), lets) ++ (LetStm(Let(x1, t)) :: Nil) ++ rest1, st3)
-            case FunDeclStm(FunDecl(name, fdParams, fdStmts, fdTail)) :: rest =>
-                let (name1, st1) = nextFresh(st, name);
-                let (params1, stmts1, tail1, st2) = anfFunBody(extendEnv(st1, name, name1), fdParams, fdStmts, fdTail);
-                let (rest1, st3) = anfStmtList(extendEnv(st2, name, name1), rest);
-                (FunDeclStm(FunDecl(name1, params1, stmts1, tail1)) :: rest1, st3)
-        }
-
     ///
-    /// Normalizes an expression to a list of lets plus an atomic tail.
-    /// Compound expressions (Unary/Binary/Call/IfThenElse) are bound to a fresh temporary.
+    /// Normalizes an expression to a list of statements plus an atomic tail.
+    /// Compound expressions (Unary/Binary/Call/IfThenElse) are bound to a fresh temporary;
+    /// surface lets and local defs are emitted as statements (hoisted to the enclosing body).
+    /// The returned state carries the advanced counter and the *input* env.
     ///
-    def anfExpr(st: St, e: Expr): (List[Let], Expr, St) =
+    def anfExpr(st: St, e: SurfaceExpr): (List[Statement], Expr, St) =
         match e {
-            case Int(_)  => (Nil, e, st)
-            case Bool(_) => (Nil, e, st)
-            case Unit    => (Nil, e, st)
-            case Var(x)  =>
+            case SurfaceExpr.Int(n)  => (Nil, Int(n), st)
+            case SurfaceExpr.Bool(b) => (Nil, Bool(b), st)
+            case SurfaceExpr.Unit    => (Nil, Unit, st)
+            case SurfaceExpr.Var(x)  =>
                 let (_, env) = st;
                 (Nil, Var(lookup(env, x)), st)
-            case Lambda(FunDecl(label, params, stmts, tail)) =>
+            case SurfaceExpr.Lambda(SurfaceFunDecl(label, params, body)) =>
                 // The label is already unique and is not a variable binder:
                 // keep it as-is, freshen only the params/body.
-                let (params1, stmts1, tail1, st1) = anfFunBody(st, params, stmts, tail);
-                (Nil, Lambda(FunDecl(label, params1, stmts1, tail1)), st1)
-            case Unary(op, e1) =>
-                let (lets1, t1, st1) = anfExpr(st, e1);
+                let (params1, stmts1, tail1, st1) = anfFun(st, params, body);
+                (Nil, Lambda(FunDecl(label, params1, stmts1, tail1)), restoreEnv(st1, st))
+            case SurfaceExpr.Let(x, e1, e2) =>
+                let (s1, t1, st1) = anfExpr(st, e1);
+                let (x1, st2) = nextFresh(st1, x);
+                let (s2, t2, st3) = anfExpr(extendEnv(st2, x, x1), e2);
+                (s1 ++ (LetStm(Let(x1, t1)) :: s2), t2, restoreEnv(st3, st))
+            case SurfaceExpr.LocalDef(g, params, defBody, body) =>
+                let (g1, st1) = nextFresh(st, g);
+                // bound before the def body, so recursive references are renamed too
+                let stG = extendEnv(st1, g, g1);
+                let (params1, stmts1, tail1, st2) = anfFun(stG, params, defBody);
+                let (s2, t2, st3) = anfExpr(restoreEnv(st2, stG), body);
+                (FunDeclStm(FunDecl(g1, params1, stmts1, tail1)) :: s2, t2, restoreEnv(st3, st))
+            case SurfaceExpr.Unary(op, e1) =>
+                let (s1, t1, st1) = anfExpr(st, e1);
                 let (v, st2) = nextFresh(st1, "t");
-                (lets1 ++ (Let(v, Unary(op, t1)) :: Nil), Var(v), st2)
-            case Binary(e1, op, e2) =>
-                let (l1, t1, s1) = anfExpr(st, e1);
-                let (l2, t2, s2) = anfExpr(s1, e2);
-                let (v, s3) = nextFresh(s2, "t");
-                (l1 ++ l2 ++ (Let(v, Binary(t1, op, t2)) :: Nil), Var(v), s3)
-            case Call(f, args) =>
-                let (lf, tf, s1) = anfExpr(st, f);
-                let (la, ta, s2) = anfExprs(s1, args);
-                let (v, s3) = nextFresh(s2, "t");
-                (lf ++ la ++ (Let(v, Call(tf, ta)) :: Nil), Var(v), s3)
-            case IfThenElse(c, a, b) =>
-                let (lc, tc, s1) = anfExpr(st, c);
-                let (la, ta, s2) = anfExpr(s1, a);
-                let (lb, tb, s3) = anfExpr(s2, b);
-                let (v, s4) = nextFresh(s3, "t");
-                (lc ++ la ++ lb ++ (Let(v, IfThenElse(tc, ta, tb)) :: Nil), Var(v), s4)
+                (s1 ++ (LetStm(Let(v, Unary(op, t1))) :: Nil), Var(v), st2)
+            case SurfaceExpr.Binary(e1, op, e2) =>
+                let (s1, t1, st1) = anfExpr(st, e1);
+                let (s2, t2, st2) = anfExpr(st1, e2);
+                let (v, st3) = nextFresh(st2, "t");
+                (s1 ++ s2 ++ (LetStm(Let(v, Binary(t1, op, t2))) :: Nil), Var(v), st3)
+            case SurfaceExpr.Call(f, args) =>
+                let (sf, tf, st1) = anfExpr(st, f);
+                let (sa, ta, st2) = anfExprs(st1, args);
+                let (v, st3) = nextFresh(st2, "t");
+                (sf ++ sa ++ (LetStm(Let(v, Call(tf, ta))) :: Nil), Var(v), st3)
+            case SurfaceExpr.IfThenElse(c, a, b) =>
+                // branch statements are hoisted before the if (no effects yet)
+                let (sc, tc, st1) = anfExpr(st, c);
+                let (sa, ta, st2) = anfExpr(st1, a);
+                let (sb, tb, st3) = anfExpr(st2, b);
+                let (v, st4) = nextFresh(st3, "t");
+                (sc ++ sa ++ sb ++ (LetStm(Let(v, IfThenElse(tc, ta, tb))) :: Nil), Var(v), st4)
         }
 
     /// Normalizes a list of expressions; every returned tail is atomic.
-    def anfExprs(st: St, es: List[Expr]): (List[Let], List[Expr], St) =
+    def anfExprs(st: St, es: List[SurfaceExpr]): (List[Statement], List[Expr], St) =
         match es {
             case Nil => (Nil, Nil, st)
             case e :: rest =>
-                let (l1, t1, s1) = anfExpr(st, e);
-                let (ls, ts, s2) = anfExprs(s1, rest);
-                (l1 ++ ls, t1 :: ts, s2)
+                let (s1, t1, st1) = anfExpr(st, e);
+                let (ss, ts, st2) = anfExprs(st1, rest);
+                (s1 ++ ss, t1 :: ts, st2)
         }
 
     ///

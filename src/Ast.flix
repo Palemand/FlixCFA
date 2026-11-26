@@ -1,4 +1,33 @@
 mod Ast {
+    // ── Surface layer: output of Deserialize, input of Anf ──────────
+
+    pub enum SurfaceProgram (List[SurfaceFunDecl]) with Eq, Order, ToString
+
+    /// A surface function: name/label, params, body. Top-level defs use their
+    /// name, lambdas a loc-derived label `lam$<line>$<col>`.
+    pub enum SurfaceFunDecl (String, List[String], SurfaceExpr) with Eq, Order, ToString
+
+    pub enum SurfaceExpr with Eq, Order, ToString {
+        // binding forms
+        case Let (String, SurfaceExpr, SurfaceExpr)                    // let x = e1; e2
+        case LocalDef (String, List[String], SurfaceExpr, SurfaceExpr) // def g(ps) = e1; e2
+
+        // values
+        case Int (Int32)
+        case Bool (Bool)
+        case Var (String)
+        case Unit
+        case Lambda (SurfaceFunDecl)
+
+        // compounds
+        case Unary (UnOp, SurfaceExpr)
+        case Binary (SurfaceExpr, BinOp, SurfaceExpr)
+        case Call (SurfaceExpr, List[SurfaceExpr])
+        case IfThenElse (SurfaceExpr, SurfaceExpr, SurfaceExpr)
+    }
+
+    // ── Flat layer (post-ANF): output of Anf, input of Analysis ─────
+
     pub enum Program (List[Fragment]) with Eq, Order, ToString
 
     pub enum Fragment with Eq, Order, ToString {

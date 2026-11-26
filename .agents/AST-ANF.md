@@ -119,11 +119,15 @@ Immediate fixes before anything builds on it:
 | `ApplyDef` / `ApplyLocalDef` | `target`, `args` | `Call(Var(target), args)` (`|>` appears as an `ApplyDef` target — fine) |
 | `ApplyOp` | — | **reject** (effect ops like `Eff.get()`; no effects yet) |
 | `Unary` / `Binary` | `op`, … | op lookup table |
-| `Let` | `bnd`, `value`, `body` | `LetStm` + recurse into `body` |
-| `LocalDef` | `bnd`, `fparams`, `defBody`, `body` | `FunDeclStm(FunDecl(bnd.sym, Fun(…)))` + recurse into `body` |
+| `Let` | `bnd`, `value`, `body` | `LetStm` + recurse into `body` (since the two-layer AST: `SurfaceExpr.Let(bnd.sym, value, body)`, any position) |
+| `LocalDef` | `bnd`, `fparams`, `defBody`, `body` | `FunDeclStm(FunDecl(bnd.sym, Fun(…)))` + recurse into `body` (now: `SurfaceExpr.LocalDef(bnd.sym, params, defBody, body)`) |
 | `IfThenElse` | `cond`, `then`, `else` | `IfThenElse` |
-| `Stm` / `Discard` | — | `let _$i = e; …` unit-lets |
+| `Stm` / `Discard` | `exps`,`exp` / `exp` | `let _stmt = e; …` unit-lets (now nested `SurfaceExpr.Let("_stmt", …)`) |
 | anything else (Tag, Tuple, records, arrays, fixpoint, handlers, channels, Java interop, casts…) | — | `Err("unsupported kind … at loc …")` |
+
+> Superseded (2026-11-26, `.agents/TWO-LAYER-AST.md`): the deserializer now produces
+> the surface AST `Ast.SurfaceProgram` and `flattenBody` is gone; flattening happens in
+> `Anf.program`. The paragraph below describes the original design.
 
 The `Let`/`LocalDef` recursion is one function
 `flattenBody: Json -> Result[String, (List[Statement], Expr)]` — it produces the

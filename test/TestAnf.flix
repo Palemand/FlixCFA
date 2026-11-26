@@ -1,16 +1,21 @@
 use Ast.Expr.{Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse}
 use Ast.Statement.{LetStm, FunDeclStm}
-use Ast.{BinOp, UnOp}
+use Ast.{BinOp, UnOp, SurfaceExpr}
 use Ast.Program.Program
+use Ast.SurfaceProgram.SurfaceProgram
+use Ast.SurfaceFunDecl.SurfaceFunDecl
 use Ast.FunDecl.FunDecl
 use Ast.Let.Let
+
+// Inputs are surface ASTs (qualified `SurfaceExpr.*` tags); expected outputs are
+// flat ANF ASTs (unqualified `Ast.Expr`/`Ast.Statement` tags).
 
 // def f(x) = x + 1
 // ANF: def f%0(x%1) = let t%2 = x%1 + 1; t%2
 @Test
 def testAnfArith(): Unit \ Assert =
-    let input = Program(
-        Ast.Fragment.FunDecl(FunDecl("f", "x" :: Nil, Nil, Binary(Var("x"), BinOp.Add, Int(1)))) :: Nil);
+    let input = SurfaceProgram(
+        SurfaceFunDecl("f", "x" :: Nil, SurfaceExpr.Binary(SurfaceExpr.Var("x"), BinOp.Add, SurfaceExpr.Int(1))) :: Nil);
     let expected = Program(
         Ast.Fragment.FunDecl(FunDecl("f%0", "x%1" :: Nil,
             LetStm(Let("t%2", Binary(Var("x%1"), BinOp.Add, Int(1)))) :: Nil,
@@ -21,10 +26,10 @@ def testAnfArith(): Unit \ Assert =
 // ANF: def g%0() = let x%1 = 1; let x%2 = 2; x%2   (shadowing removed)
 @Test
 def testAnfShadowing(): Unit \ Assert =
-    let input = Program(
-        Ast.Fragment.FunDecl(FunDecl("g", Nil,
-            LetStm(Let("x", Int(1))) :: LetStm(Let("x", Int(2))) :: Nil,
-            Var("x"))) :: Nil);
+    let input = SurfaceProgram(
+        SurfaceFunDecl("g", Nil,
+            SurfaceExpr.Let("x", SurfaceExpr.Int(1),
+                SurfaceExpr.Let("x", SurfaceExpr.Int(2), SurfaceExpr.Var("x")))) :: Nil);
     let expected = Program(
         Ast.Fragment.FunDecl(FunDecl("g%0", Nil,
             LetStm(Let("x%1", Int(1))) :: LetStm(Let("x%2", Int(2))) :: Nil,
@@ -37,9 +42,9 @@ def testAnfShadowing(): Unit \ Assert =
 // ANF: def h%0(c%1) = let t%2 = if c%1 then 1 else 2; t%2
 @Test
 def testAnfIf(): Unit \ Assert =
-    let input = Program(
-        Ast.Fragment.FunDecl(FunDecl("h", "c" :: Nil, Nil,
-            IfThenElse(Var("c"), Int(1), Int(2)))) :: Nil);
+    let input = SurfaceProgram(
+        SurfaceFunDecl("h", "c" :: Nil,
+            SurfaceExpr.IfThenElse(SurfaceExpr.Var("c"), SurfaceExpr.Int(1), SurfaceExpr.Int(2))) :: Nil);
     let expected = Program(
         Ast.Fragment.FunDecl(FunDecl("h%0", "c%1" :: Nil,
             LetStm(Let("t%2", IfThenElse(Var("c%1"), Int(1), Int(2)))) :: Nil,
@@ -51,9 +56,10 @@ def testAnfIf(): Unit \ Assert =
 // (f and g are free variables: references to top-level defs, pass through unchanged)
 @Test
 def testAnfCallArgs(): Unit \ Assert =
-    let input = Program(
-        Ast.Fragment.FunDecl(FunDecl("main", Nil, Nil,
-            Call(Var("f"), Call(Var("g"), Int(1) :: Nil) :: Int(2) :: Nil))) :: Nil);
+    let input = SurfaceProgram(
+        SurfaceFunDecl("main", Nil,
+            SurfaceExpr.Call(SurfaceExpr.Var("f"),
+                SurfaceExpr.Call(SurfaceExpr.Var("g"), SurfaceExpr.Int(1) :: Nil) :: SurfaceExpr.Int(2) :: Nil)) :: Nil);
     let expected = Program(
         Ast.Fragment.FunDecl(FunDecl("main%0", Nil,
             LetStm(Let("t%1", Call(Var("g"), Int(1) :: Nil)))
@@ -66,28 +72,27 @@ def testAnfCallArgs(): Unit \ Assert =
 // ANF: let t%0 = x + 1; let t%1 = -t%0; t%1
 @Test
 def testAnfUnary(): Unit \ Assert =
-    let (lets, tail) = Anf.expr(Unary(UnOp.Neg, Binary(Var("x"), BinOp.Add, Int(1))));
-    let expectedLets =
-        Let("t%0", Binary(Var("x"), BinOp.Add, Int(1)))
-            :: Let("t%1", Unary(UnOp.Neg, Var("t%0")))
+    let (stmts, tail) = Anf.expr(SurfaceExpr.Unary(UnOp.Neg,
+        SurfaceExpr.Binary(SurfaceExpr.Var("x"), BinOp.Add, SurfaceExpr.Int(1))));
+    let expectedStmts =
+        LetStm(Let("t%0", Binary(Var("x"), BinOp.Add, Int(1))))
+            :: LetStm(Let("t%1", Unary(UnOp.Neg, Var("t%0"))))
             :: Nil;
-    Assert.assertEq({expected = expectedLets}, lets);
+    Assert.assertEq({expected = expectedStmts}, stmts);
     Assert.assertEq({expected = Var("t%1")}, tail)
 
 // def m() = let f = fn y -> y + 1; let a = f(5); a
-// The input is not ANF (compound rhs, shadowable names); the output must be.
+// The input is a surface AST (not ANF); the output must be ANF.
 // The lambda label is already unique, so ANF keeps it unchanged.
 @Test
 def testAnfLambda(): Unit \ Assert =
-    let input = Program(
-        Ast.Fragment.FunDecl(FunDecl("m", Nil,
-            LetStm(Let("f", Lambda(FunDecl("lam$1$1", "y" :: Nil, Nil,
-                Binary(Var("y"), BinOp.Add, Int(1))))))
-                :: LetStm(Let("a", Call(Var("f"), Int(5) :: Nil)))
-                :: Nil,
-            Var("a"))) :: Nil);
+    let input = SurfaceProgram(
+        SurfaceFunDecl("m", Nil,
+            SurfaceExpr.Let("f", SurfaceExpr.Lambda(SurfaceFunDecl("lam$1$1", "y" :: Nil,
+                    SurfaceExpr.Binary(SurfaceExpr.Var("y"), BinOp.Add, SurfaceExpr.Int(1)))),
+                SurfaceExpr.Let("a", SurfaceExpr.Call(SurfaceExpr.Var("f"), SurfaceExpr.Int(5) :: Nil),
+                    SurfaceExpr.Var("a")))) :: Nil);
     let actual = Anf.program(input);
-    Assert.assertFalse(Anf.isAnf(input));
     Assert.assertTrue(Anf.isAnf(actual));
     // the lambda label survives ANF unchanged (it is not a binder)
     match actual {
@@ -95,3 +100,65 @@ def testAnfLambda(): Unit \ Assert =
             Assert.assertEq({expected = "lam$1$1"}, label)
         case _ => Assert.assertTrueWithMsg(false, "unexpected ANF shape")
     }
+
+// def foo() = if (true) { let x = 4; x } else { 2 }
+// ANF: def foo%0() = let x%1 = 4; let t%2 = if true then x%1 else 2; t%2
+// (the branch let is hoisted before the if)
+@Test
+def testAnfLetInIf(): Unit \ Assert =
+    let input = SurfaceProgram(
+        SurfaceFunDecl("foo", Nil,
+            SurfaceExpr.IfThenElse(SurfaceExpr.Bool(true),
+                SurfaceExpr.Let("x", SurfaceExpr.Int(4), SurfaceExpr.Var("x")),
+                SurfaceExpr.Int(2))) :: Nil);
+    let expected = Program(
+        Ast.Fragment.FunDecl(FunDecl("foo%0", Nil,
+            LetStm(Let("x%1", Int(4)))
+                :: LetStm(Let("t%2", IfThenElse(Bool(true), Var("x%1"), Int(2))))
+                :: Nil,
+            Var("t%2"))) :: Nil);
+    let actual = Anf.program(input);
+    Assert.assertEq({expected = expected}, actual);
+    Assert.assertTrue(Anf.isAnf(actual))
+
+// def s(x) = if (true) { let x = 1; x } else { x }
+// ANF: def s%0(x%1) = let x%2 = 1; let t%3 = if true then x%2 else x%1; t%3
+// The then-branch binder must not leak into the else-branch.
+@Test
+def testAnfLetScope(): Unit \ Assert =
+    let input = SurfaceProgram(
+        SurfaceFunDecl("s", "x" :: Nil,
+            SurfaceExpr.IfThenElse(SurfaceExpr.Bool(true),
+                SurfaceExpr.Let("x", SurfaceExpr.Int(1), SurfaceExpr.Var("x")),
+                SurfaceExpr.Var("x"))) :: Nil);
+    let expected = Program(
+        Ast.Fragment.FunDecl(FunDecl("s%0", "x%1" :: Nil,
+            LetStm(Let("x%2", Int(1)))
+                :: LetStm(Let("t%3", IfThenElse(Bool(true), Var("x%2"), Var("x%1"))))
+                :: Nil,
+            Var("t%3"))) :: Nil);
+    let actual = Anf.program(input);
+    Assert.assertEq({expected = expected}, actual);
+    Assert.assertTrue(Anf.isAnf(actual))
+
+// def m() = { def g(n) = g(n); g(1) }
+// ANF: def m%0() = def g%1(n%2) = (let t%3 = g%1(n%2); t%3); let t%4 = g%1(1); t%4
+// The recursive call inside g's body must refer to the renamed g%1.
+@Test
+def testAnfLocalDefRec(): Unit \ Assert =
+    let input = SurfaceProgram(
+        SurfaceFunDecl("m", Nil,
+            SurfaceExpr.LocalDef("g", "n" :: Nil,
+                SurfaceExpr.Call(SurfaceExpr.Var("g"), SurfaceExpr.Var("n") :: Nil),
+                SurfaceExpr.Call(SurfaceExpr.Var("g"), SurfaceExpr.Int(1) :: Nil))) :: Nil);
+    let expected = Program(
+        Ast.Fragment.FunDecl(FunDecl("m%0", Nil,
+            FunDeclStm(FunDecl("g%1", "n%2" :: Nil,
+                LetStm(Let("t%3", Call(Var("g%1"), Var("n%2") :: Nil))) :: Nil,
+                Var("t%3")))
+                :: LetStm(Let("t%4", Call(Var("g%1"), Int(1) :: Nil)))
+                :: Nil,
+            Var("t%4"))) :: Nil);
+    let actual = Anf.program(input);
+    Assert.assertEq({expected = expected}, actual);
+    Assert.assertTrue(Anf.isAnf(actual))

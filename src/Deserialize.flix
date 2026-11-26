@@ -12,6 +12,11 @@
 /// Lambdas carry no sym; they get a unique label `lam$<line>$<col>` minted from
 /// their source `loc` (unique per source position).
 ///
+/// The result is the *surface* AST (`Ast.SurfaceProgram`): the deserializer is
+/// structure-preserving, so `Let`/`LocalDef`/`Stm`/`Discard` may appear in any
+/// expression position (e.g. inside an if-branch). Flattening into statement lists
+/// is done afterwards by `Anf.program`.
+///
 /// Supported subset: Cst, Var, Lambda, ApplyClo, ApplyDef, ApplyLocalDef, ApplySig
 /// (operators), Unary/Binary (bool ops), IfThenElse, Ascribe, Let, LocalDef, Stm,
 /// Discard. Anything else (match, tags, tuples, records, effects, channels, ...)
@@ -27,17 +32,15 @@ mod Deserialize {
     use Util.Json.Json.{JArray, JObject, JString, JBool, JNumber}
     use Result.{Ok, Err}
     use Option.{Some, None}
-    use Ast.{Program, Fragment, FunDecl, Statement, Let, Expr, UnOp, BinOp}
-    use Ast.Program.Program
-    use Ast.FunDecl.FunDecl
-    use Ast.Let.Let
-    use Ast.Expr.{Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse}
-    use Ast.Statement.{LetStm, FunDeclStm}
+    use Ast.{SurfaceProgram, SurfaceFunDecl, SurfaceExpr, UnOp, BinOp}
+    use Ast.SurfaceProgram.SurfaceProgram
+    use Ast.SurfaceFunDecl.SurfaceFunDecl
+    use Ast.SurfaceExpr.{Let, LocalDef, Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse}
 
     ///
     /// Reads and deserializes a dumped-AST JSON file.
     ///
-    pub def programFromJsonFile(path: String): Result[String, Program] \ IO =
+    pub def programFromJsonFile(path: String): Result[String, SurfaceProgram] \ IO =
         try {
             let bytes = Files.readAllBytes(Paths.get(path));
             programFromJsonString(String.fromBytes(Array.toVector(bytes)))
@@ -48,7 +51,7 @@ mod Deserialize {
     ///
     /// Parses a JSON string and deserializes it.
     ///
-    pub def programFromJsonString(s: String): Result[String, Program] =
+    pub def programFromJsonString(s: String): Result[String, SurfaceProgram] =
         match Util.Json.parse(s) {
             case Err(_) => Err("invalid JSON")
             case Ok(j)  => programFromJson(j)
@@ -57,9 +60,9 @@ mod Deserialize {
     ///
     /// Deserializes an already-parsed JSON value.
     ///
-    pub def programFromJson(j: Json): Result[String, Program] =
+    pub def programFromJson(j: Json): Result[String, SurfaceProgram] =
         andThen(arrField(j, "defs"), defs ->
-            mapR(ds -> Program(ds), mapM(defFromJson, Vector.toList(defs))))
+            mapR(ds -> SurfaceProgram(ds), mapM(defFromJson, Vector.toList(defs))))
 
     // ── Result helpers ──────────────────────────────────────────────
 
@@ -150,74 +153,37 @@ mod Deserialize {
 
     // ── Defs and bodies ─────────────────────────────────────────────
 
-    def defFromJson(d: Json): Result[String, Fragment] =
+    def defFromJson(d: Json): Result[String, SurfaceFunDecl] =
         match r2(strField(d, "name"), arrField(d, "fparams")) {
             case Err(e) => Err(e)
             case Ok((name, fparams)) =>
-                match r2(paramSyms(fparams), fieldAs(d, "body", flattenBody)) {
+                match r2(paramSyms(fparams), fieldAs(d, "body", exprFromJson)) {
                     case Err(e) => Err(e)
-                    case Ok((params, (stmts, tail))) =>
-                        Ok(Ast.Fragment.FunDecl(FunDecl(name, params, stmts, tail)))
+                    case Ok((params, body)) => Ok(SurfaceFunDecl(name, params, body))
                 }
         }
 
     /// Parameter syms, dropping the synthetic `_unit$...` param of nullary defs.
+    /// The check is on `sym` (always `_unit$<id>`); the dumper writes `name` as the
+    /// bare text `_unit`, so a prefix check on `name` never matched real dumps.
     def paramSyms(fparams: Vector[Json]): Result[String, List[String]] =
         mapR(List.filterMap(x -> x),
-            mapM(fp -> match r2(strField(fp, "sym"), strField(fp, "name")) {
-                case Err(e)       => Err(e)
-                case Ok((sym, name)) =>
-                    if (String.startsWith({prefix = "_unit$"}, name)) Ok(None) else Ok(Some(sym))
+            mapM(fp -> match strField(fp, "sym") {
+                case Err(e)  => Err(e)
+                case Ok(sym) =>
+                    if (String.startsWith({prefix = "_unit$"}, sym)) Ok(None) else Ok(Some(sym))
             }, Vector.toList(fparams)))
-
-    ///
-    /// Flattens a (possibly nested) Let/LocalDef/Stm/Discard chain into
-    /// a list of statements plus a tail expression.
-    ///
-    def flattenBody(j: Json): Result[String, (List[Statement], Expr)] =
-        match kindOf(j) {
-            case Err(e) => Err(e)
-            case Ok("Let") =>
-                match r3(fieldAs(j, "bnd", b -> strField(b, "sym")),
-                         fieldAs(j, "value", exprFromJson),
-                         fieldAs(j, "body", flattenBody)) {
-                    case Err(e)               => Err(e)
-                    case Ok((x, (v, (rest, tail)))) => Ok((LetStm(Let(x, v)) :: rest, tail))
-                }
-            case Ok("LocalDef") =>
-                andThen(fieldAs(j, "bnd", b -> strField(b, "sym")), name ->
-                andThen(arrField(j, "fparams"), fparams ->
-                andThen(paramSyms(fparams), params ->
-                andThen(fieldAs(j, "defBody", flattenBody), inner ->
-                andThen(fieldAs(j, "body", flattenBody), outer ->
-                    let (innerStmts, innerTail) = inner;
-                    let (rest, tail) = outer;
-                    Ok((FunDeclStm(FunDecl(name, params, innerStmts, innerTail)) :: rest, tail)))))))
-            case Ok("Stm") =>
-                andThen(arrField(j, "exps"), exps ->
-                andThen(fieldAs(j, "exp", flattenBody), restTail ->
-                    let (rest, tail) = restTail;
-                    mapR(ss -> (ss ++ rest, tail), stmLets(Vector.toList(exps)))))
-            case Ok("Discard") =>
-                match fieldAs(j, "exp", flattenBody) {
-                    case Err(e)    => Err(e)
-                    case Ok((ss, t)) => Ok((ss ++ (LetStm(Let("_stmt", t)) :: Nil), Unit))
-                }
-            case Ok(_) =>
-                mapR(t -> (Nil, t), exprFromJson(j))
-        }
-
-    /// Turns each expr of a `Stm` sequence into `let _stmt = e`.
-    def stmLets(exps: List[Json]): Result[String, List[Statement]] =
-        mapR(lss -> List.foldLeft((acc, ss) -> acc ++ ss, Nil, lss),
-            mapM(e -> mapR(st -> let (ss, t) = st; ss ++ (LetStm(Let("_stmt", t)) :: Nil), flattenBody(e)), exps))
 
     // ── Expressions ─────────────────────────────────────────────────
 
-    def exprFromJson(j: Json): Result[String, Expr] =
+    def exprFromJson(j: Json): Result[String, SurfaceExpr] =
         match kindOf(j) {
             case Err(e) => Err(e)
             case Ok(k) => match k {
+                case "Let"           => letFromJson(j)
+                case "LocalDef"      => localDefFromJson(j)
+                case "Stm"           => stmFromJson(j)
+                case "Discard"       => mapR(e -> Let("_stmt", e, Unit), fieldAs(j, "exp", exprFromJson))
                 case "Cst"           => cstFromJson(j)
                 case "Var"           => mapR(s -> Var(s), strField(j, "sym"))
                 case "Lambda"        =>
@@ -240,9 +206,39 @@ mod Deserialize {
             }
         }
 
+    /// `let x = value; body`
+    def letFromJson(j: Json): Result[String, SurfaceExpr] =
+        match r3(fieldAs(j, "bnd", b -> strField(b, "sym")),
+                 fieldAs(j, "value", exprFromJson),
+                 fieldAs(j, "body", exprFromJson)) {
+            case Err(e)              => Err(e)
+            case Ok((x, (v, body))) => Ok(Let(x, v, body))
+        }
+
+    /// `def g(params) = defBody; body` (possibly recursive).
+    def localDefFromJson(j: Json): Result[String, SurfaceExpr] =
+        andThen(fieldAs(j, "bnd", b -> strField(b, "sym")), name ->
+        andThen(arrField(j, "fparams"), fparams ->
+        andThen(paramSyms(fparams), params ->
+        andThen(fieldAs(j, "defBody", exprFromJson), defBody ->
+        andThen(fieldAs(j, "body", exprFromJson), body ->
+            Ok(LocalDef(name, params, defBody, body)))))))
+
+    /// `e1; ...; en; exp` becomes `let _stmt = e1; ... let _stmt = en; exp`
+    /// (ANF freshens the repeated `_stmt` binder).
+    def stmFromJson(j: Json): Result[String, SurfaceExpr] =
+        match r2(fieldAs(j, "exps", v -> match v {
+                     case JArray(a) => mapM(exprFromJson, Vector.toList(a))
+                     case _         => Err("field 'exps' is not an array")
+                 }),
+                 fieldAs(j, "exp", exprFromJson)) {
+            case Err(e)          => Err(e)
+            case Ok((es, tail)) => Ok(List.foldRight((e, acc) -> Let("_stmt", e, acc), tail, es))
+        }
+
     /// Constants: the DSL case is chosen by the `type` field; `value` is the
     /// pretty-printed constant (Int32 carries an `i32` suffix, Unit is `()`).
-    def cstFromJson(j: Json): Result[String, Expr] =
+    def cstFromJson(j: Json): Result[String, SurfaceExpr] =
         match r2(strField(j, "type"), strField(j, "value")) {
             case Err(e) => Err(e)
             case Ok((tpe, value)) =>
@@ -267,14 +263,11 @@ mod Deserialize {
     /// one n-ary `FunDecl`. The label is minted from the outermost Lambda node's
     /// source location: `lam$<line>$<col>` (locs are unique per source position).
     ///
-    def lambdaFromJson(j: Json): Result[String, Expr] =
+    def lambdaFromJson(j: Json): Result[String, SurfaceExpr] =
         match r2(lamIdFromLoc(j), collectLambda(j, Nil)) {
             case Err(e) => Err(e)
             case Ok((label, (params, bodyJ))) =>
-                match flattenBody(bodyJ) {
-                    case Err(e) => Err(e)
-                    case Ok((stmts, tail)) => Ok(Lambda(FunDecl(label, params, stmts, tail)))
-                }
+                mapR(body -> Lambda(SurfaceFunDecl(label, params, body)), exprFromJson(bodyJ))
         }
 
     /// Mints a lambda label `lam$<line>$<col>` from the node's `loc.start` coordinates.
@@ -314,7 +307,7 @@ mod Deserialize {
     /// returns `Some(Var(target))`, so the let keeps its original `let f = foo;` shape
     /// instead of becoming `let f = (arg0 -> ... -> foo(arg0, ...));`.
     ///
-    def unEtaExpand(j: Json): Option[Expr] =
+    def unEtaExpand(j: Json): Option[SurfaceExpr] =
         match collectEtaParams(j, Nil) {
             case None              => None
             case Some((params, b)) =>
@@ -351,7 +344,7 @@ mod Deserialize {
     /// params as `Var`s, in order, returns `Some(Var(target))`; otherwise `None`
     /// (this also rejects partial applications like `add(1)`, whose args are not all Vars).
     ///
-    def etaExpandTarget(b: Json, params: List[String]): Option[Expr] =
+    def etaExpandTarget(b: Json, params: List[String]): Option[SurfaceExpr] =
         match field(b, "loc") {
             case Err(_)  => None
             case Ok(loc) =>
@@ -393,7 +386,7 @@ mod Deserialize {
         }
 
     /// `ApplyClo` nodes are curried (one arg each); flatten into Call(f, args).
-    def applyCloFromJson(j: Json): Result[String, Expr] =
+    def applyCloFromJson(j: Json): Result[String, SurfaceExpr] =
         match collectApplyClo(j, Nil) {
             case Err(e) => Err(e)
             case Ok((f, argJs)) =>
@@ -415,7 +408,7 @@ mod Deserialize {
         }
 
     /// ApplyDef / ApplyLocalDef: call of a named function by symbol.
-    def applySymFromJson(j: Json): Result[String, Expr] =
+    def applySymFromJson(j: Json): Result[String, SurfaceExpr] =
         match r2(strField(j, "target"), arrField(j, "args")) {
             case Err(e) => Err(e)
             case Ok((target, args)) =>
@@ -426,7 +419,7 @@ mod Deserialize {
         }
 
     /// ApplySig: operator application via trait sig, e.g. target "Add.add" with 2 args.
-    def applySigFromJson(j: Json): Result[String, Expr] =
+    def applySigFromJson(j: Json): Result[String, SurfaceExpr] =
         match r2(strField(j, "target"), arrField(j, "args")) {
             case Err(e) => Err(e)
             case Ok((target, args)) =>
@@ -457,7 +450,7 @@ mod Deserialize {
         }
 
     /// Bool ops arrive as Unary/Binary with SemanticOp names, e.g. "BoolOp.And".
-    def unaryFromJson(j: Json): Result[String, Expr] =
+    def unaryFromJson(j: Json): Result[String, SurfaceExpr] =
         match r2(strField(j, "op"), fieldAs(j, "exp", exprFromJson)) {
             case Err(e) => Err(e)
             case Ok((op, e)) =>
@@ -468,7 +461,7 @@ mod Deserialize {
                 }
         }
 
-    def binaryFromJson(j: Json): Result[String, Expr] =
+    def binaryFromJson(j: Json): Result[String, SurfaceExpr] =
         match r3(strField(j, "op"), fieldAs(j, "exp1", exprFromJson), fieldAs(j, "exp2", exprFromJson)) {
             case Err(e) => Err(e)
             case Ok((op, (e1, e2))) =>
@@ -478,7 +471,7 @@ mod Deserialize {
                 }
         }
 
-    def ifFromJson(j: Json): Result[String, Expr] =
+    def ifFromJson(j: Json): Result[String, SurfaceExpr] =
         match r3(fieldAs(j, "cond", exprFromJson), fieldAs(j, "then", exprFromJson), fieldAs(j, "else", exprFromJson)) {
             case Err(e) => Err(e)
             case Ok((c, (t, e))) => Ok(IfThenElse(c, t, e))

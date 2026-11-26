@@ -80,7 +80,14 @@ Related: TIP textbook rules are stated over procedural statements and don't
 map directly onto a let-based language; the adaptation used here is to key
 call sites on the ANF let binder.
 
-## 4. Proposal (not yet implemented): two-layer AST
+## 4. Proposal: two-layer AST — IMPLEMENTED 2026-11-26, with deviations
+
+> Implemented on this branch; see `.agents/TWO-LAYER-AST.md` (log) and
+> `.agents/TWO-LAYER-AST-PLAN.md` (plan). Deviations from the text below: the
+> surface layer is `Ast.SurfaceProgram`/`SurfaceFunDecl`/`SurfaceExpr` *next to* the
+> unchanged flat layer (`Ast.Program`/`Statement`/…, no `Anf.AProgram`); local defs
+> are a surface `LocalDef` case that ANF turns into `FunDeclStm` (not a let-bound
+> lambda), so `Statement` and Analysis's `FunDeclStm` case stay.
 
 Problem: the flat statement list is needed *after* normalization (one node
 per let → trivial fact generation and a future CFG), but must not restrict
@@ -130,7 +137,7 @@ Verification plan: `flix run` on example3 unchanged (`inc/dec ∈ [[f]]`),
 
 ## 6. Next steps
 
-1. Implement the two-layer AST proposal on this branch.
+1. ~~Implement the two-layer AST proposal on this branch.~~ Done (see §4).
 2. Add the solver tests proposed earlier (constants/Unit, if-with-function-
    branches, lambda binding, local defs, recursion, shadowing, positional
    args, function-returning-function, alias chains, end-to-end example3),
