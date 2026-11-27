@@ -189,8 +189,9 @@ def testDeserializeDiscard(): Unit \ Assert =
 //   def h(f: Unit -> Int32 \ ef): Int32 \ ef - E =
 //       run { f() } with handler E { def op(x, k) = k(x + 1) }
 //   def g(): Int32 \ E = let o = E.op; o(E.op(1))
-// The handler rule keeps the continuation `k` as its last param; `E.op` as a value is
-// the compiler's eta-expansion, kept as a lambda around the op call.
+// The handler rule keeps the continuation `k` as its last param. `E.op` as a value is
+// dumped as the compiler's eta-expansion `arg0 -> E.op(arg0)` and collapses to
+// `Var("E.op")`, exactly like a def used as a value.
 // (Dumps without an "effects" key, like all JSON above, still deserialize.)
 @Test
 def testDeserializeEffects(): Unit \ Assert =
@@ -206,10 +207,31 @@ def testDeserializeEffects(): Unit \ Assert =
                             SurfaceOpImpl("E.op", "x$36943" :: "k$36945" :: Nil,
                                 Call(Var("k$36945"), Binary(Var("x$36943"), BinOp.Add, Int(1)) :: Nil)) :: Nil))))
                 :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("g", Nil,
-                    Let("o$36968",
-                        Lambda(SurfaceFunDecl("lam$13$13", "arg0$64619$64620" :: Nil,
-                            OpCall("E.op", Var("arg0$64619$64620") :: Nil))),
+                    Let("o$36968", Var("E.op"),
                         Call(Var("o$36968"), OpCall("E.op", Int(1) :: Nil) :: Nil))))
+                :: Nil);
+            Assert.assertEq({expected = expected}, p);
+            Assert.assertTrue(Anf.isAnf(Anf.program(p)))
+    }
+
+// A user-written `x -> E.op(x)` has non-synthetic fparam/call locs and must stay a
+// Lambda around the op call (only the compiler's eta-expansion collapses to a Var).
+// JSON below is the real dump of
+//   eff E { def op(x: Int32): Int32 }
+//   def u(): Int32 \ E = let o = x -> E.op(x); o(1)
+@Test
+def testDeserializeOpValueUserLambda(): Unit \ Assert =
+    let json = "{\"source\":\"/tmp/claude-1000/-home-anders-Uni-progAnal-FlixCFA/0699530f-7c99-42df-b1a1-c6d59aa534bc/scratchpad/opdump/src/Main.flix\",\"effects\":[{\"name\":\"E\",\"loc\":{\"start\":[1,5],\"end\":[1,6]},\"ops\":[{\"name\":\"E.op\",\"loc\":{\"start\":[2,5],\"end\":[2,28]},\"fparams\":[{\"sym\":\"x$50008\",\"name\":\"x\",\"type\":\"Int32\",\"loc\":{\"start\":[2,12],\"end\":[2,20]}}],\"retType\":\"Int32\",\"eff\":\"E\"}]}],\"defs\":[{\"name\":\"u\",\"loc\":{\"start\":[5,5],\"end\":[5,6]},\"annotations\":[],\"modifiers\":[\"Public\"],\"tparams\":[],\"fparams\":[{\"sym\":\"_unit$50016\",\"name\":\"_unit\",\"type\":\"Unit\",\"loc\":{\"start\":[5,6],\"end\":[5,8]}}],\"retType\":\"Int32\",\"eff\":\"E\",\"scheme\":\"Unit -> Int32 \\\\ E\",\"body\":{\"kind\":\"Let\",\"type\":\"Int32\",\"eff\":\"E\",\"loc\":{\"start\":[6,5],\"end\":[7,9]},\"bnd\":{\"sym\":\"o$50020\",\"name\":\"o\",\"type\":\"Int32 -> Int32 \\\\ E\",\"loc\":{\"start\":[6,9],\"end\":[6,10]}},\"value\":{\"kind\":\"Lambda\",\"type\":\"Int32 -> Int32 \\\\ E\",\"eff\":\"Pure\",\"loc\":{\"start\":[6,13],\"end\":[6,25],\"synthetic\":true},\"fparam\":{\"sym\":\"x$50022\",\"name\":\"x\",\"type\":\"Int32\",\"loc\":{\"start\":[6,13],\"end\":[6,14]}},\"body\":{\"kind\":\"ApplyOp\",\"type\":\"Int32\",\"eff\":\"E\",\"loc\":{\"start\":[6,18],\"end\":[6,25]},\"target\":\"E.op\",\"args\":[{\"kind\":\"Var\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[6,23],\"end\":[6,24]},\"sym\":\"x$50022\",\"name\":\"x\"}],\"pos\":\"NonTail\"}},\"body\":{\"kind\":\"ApplyClo\",\"type\":\"Int32\",\"eff\":\"E\",\"loc\":{\"start\":[7,5],\"end\":[7,9],\"synthetic\":true},\"fun\":{\"kind\":\"Var\",\"type\":\"Int32 -> Int32 \\\\ E\",\"eff\":\"Pure\",\"loc\":{\"start\":[7,5],\"end\":[7,6]},\"sym\":\"o$50020\",\"name\":\"o\"},\"arg\":{\"kind\":\"Cst\",\"type\":\"Int32\",\"eff\":\"Pure\",\"loc\":{\"start\":[7,7],\"end\":[7,8]},\"value\":\"1i32\"},\"pos\":\"OtherTail\"}}}]}";
+    match Deserialize.programFromJsonString(json) {
+        case Err(e) => Assert.assertTrueWithMsg(false, e)
+        case Ok(p) =>
+            let expected = SurfaceProgram(
+                Ast.SurfaceFrag.EffDecl("E", SurfaceOpDecl("E.op", "x$50008" :: Nil) :: Nil)
+                :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("u", Nil,
+                    Let("o$50020",
+                        Lambda(SurfaceFunDecl("lam$6$13", "x$50022" :: Nil,
+                            OpCall("E.op", Var("x$50022") :: Nil))),
+                        Call(Var("o$50020"), Int(1) :: Nil))))
                 :: Nil);
             Assert.assertEq({expected = expected}, p);
             Assert.assertTrue(Anf.isAnf(Anf.program(p)))

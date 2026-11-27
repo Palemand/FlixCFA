@@ -1,3 +1,7 @@
+eff MyEff {
+    def inc(x: Int32): Int32
+}
+
 def runInc(f: Unit -> Int32 \ ef): Int32 \ ef - MyEff = 
     run {
         f()

@@ -13,6 +13,8 @@
 /// DSL variable names, so alpha-renaming is already done by the compiler.
 /// Lambdas carry no sym; they get a unique label `lam$<line>$<col>` minted from
 /// their source `loc` (unique per source position).
+/// Functions and effect operations used as values (`let f = foo;`, `let f = MyEff.inc;`)
+/// become `Var(<def or qualified op name>)`, undoing the compiler's eta-expansion.
 ///
 /// The result is the *surface* AST (`Ast.SurfaceProgram`): the deserializer is
 /// structure-preserving, so `Let`/`LocalDef`/`Stm`/`Discard` may appear in any
@@ -335,7 +337,8 @@ mod Deserialize {
         }
 
     ///
-    /// Detects the compiler's synthetic eta-expansion of a bare function reference.
+    /// Detects the compiler's synthetic eta-expansion of a bare function or effect
+    /// operation reference.
     ///
     /// `let f = foo;` does not stay a plain `Var` in the dump: the compiler rewrites it to
     /// `arg0 -> ... -> argN -> foo(arg0, ..., argN)` where the generated fparams and the
@@ -343,6 +346,8 @@ mod Deserialize {
     /// even though its Lambda loc is also marked synthetic). If `j` is such an expansion,
     /// returns `Some(Var(target))`, so the let keeps its original `let f = foo;` shape
     /// instead of becoming `let f = (arg0 -> ... -> foo(arg0, ...));`.
+    /// Operations are handled the same way: `let f = MyEff.inc;` (dumped as
+    /// `arg0 -> MyEff.inc(arg0)` with an `ApplyOp` body) becomes `Var("MyEff.inc")`.
     ///
     def unEtaExpand(j: Json): Option[SurfaceExpr] =
         match collectEtaParams(j, Nil) {
@@ -351,6 +356,7 @@ mod Deserialize {
                 match kindOf(b) {
                     case Ok("ApplyDef")      => etaExpandTarget(b, params)
                     case Ok("ApplyLocalDef") => etaExpandTarget(b, params)
+                    case Ok("ApplyOp")       => etaExpandTarget(b, params)
                     case _                    => None
                 }
         }
@@ -377,7 +383,7 @@ mod Deserialize {
         }
 
     ///
-    /// If `b` is a synthetic `ApplyDef`/`ApplyLocalDef` whose args are exactly the lambda
+    /// If `b` is a synthetic `ApplyDef`/`ApplyLocalDef`/`ApplyOp` whose args are exactly the lambda
     /// params as `Var`s, in order, returns `Some(Var(target))`; otherwise `None`
     /// (this also rejects partial applications like `add(1)`, whose args are not all Vars).
     ///

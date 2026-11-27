@@ -71,3 +71,19 @@ case in Analysis is a `???` hole.
 - `testDeserializeDumpFile` still depends on `../dslsample`.
 - `examples/example12.flix.json` / `example13` in `build/` are stale or invalid (example13 uses `MyEff`
   without declaring it, so its dump contains `Error` nodes, which are rejected).
+
+## Follow-up (2026-11-27): operations as values
+
+Plan: `.agents/OP-AS-VALUE-PLAN.md`. `let f = MyEff.inc` is dumped as the compiler's eta-expansion
+`arg0 -> MyEff.inc(arg0)` (a synthetic `Lambda` with an `ApplyOp` body). It now collapses to
+`Var("MyEff.inc")`, exactly like `let f = foo` → `Var("foo")` for defs. This was user-confirmed: `Var`, no new node.
+
+- `src/Deserialize.flix`: `unEtaExpand` also accepts an `ApplyOp` body. The existing checks are unchanged:
+  synthetic fparam and call locs, and args exactly equal to the params. So a user-written `x -> E.op(x)` stays a
+  `Lambda` around `OpCall`. Doc comments are updated.
+- ANF: the op name is not in the renaming env, so it passes through unchanged (`Let(_f$…%1, Var(MyEff.inc))`).
+- Analysis: gives `Let(f, "MyEff.inc")`. It reaches no hole, but nothing points to `MyEff.inc` until effect facts exist.
+- Tests: `testDeserializeEffects` now expects `Let("o$36968", Var("E.op"), …)`. New
+  `testDeserializeOpValueUserLambda` (a real dump of `let o = x -> E.op(x)`) checks that a user lambda is kept.
+  `flix test`: **27 pass / 1 fail** (the known `testDeserializeDumpFile`).
+- `examples/example16.flix` now deserializes to `Let(_f$…, Var(MyEff.inc), Int(2))`.

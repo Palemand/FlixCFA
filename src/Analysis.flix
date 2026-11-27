@@ -1,3 +1,6 @@
+use Fact.OpDecl
+use Ast.EffDecl
+use Ast.Fragment.EffDecl
 use Ast.Expr.{Lambda, Var, Unary, Binary, Call, IfThenElse}
 use Ast.FunDecl.FunDecl
 use Ast.Program.Program
@@ -23,6 +26,8 @@ def solver(program: Ast.Program): Vector[(String, String)] =
         PosFun(o, a) :- Call(c), Callee(c, g), PosFun(f, g), Formal(a, f, i), Actual(c, e, i), PosFun(o, e).
         //return flow: the return value of every lambda g points to flows back to call site c
         PosFun(o, c) :- Call(c), Callee(c, g), PosFun(f, g), Ret(r, f), PosFun(o, r).
+
+        PosFun(x, x) :- OpDecl(x).
     };
     let facts = collectFactsProgram(program);
     let decls = List.foldLeft((acc, x) -> match x {case Fact.FunDecl(str) => str :: acc case _ => acc}, List.empty(), facts);
@@ -32,7 +37,9 @@ def solver(program: Ast.Program): Vector[(String, String)] =
     let formals = List.foldLeft((acc, x) -> match x {case Fact.Formal(str, str2, i) => (str, str2, i) :: acc case _ => acc}, List.empty(), facts);
     let actuals = List.foldLeft((acc, x) -> match x {case Fact.Actual(str, str2, i) => (str, str2, i) :: acc case _ => acc}, List.empty(), facts);
     let rets = List.foldLeft((acc, x) -> match x {case Fact.Ret(str, str2) => (str, str2) :: acc case _ => acc}, List.empty(), facts);
-    let dfacts = inject decls, lets, calls, callees, formals, actuals, rets into FunDecl/1, Let/2, Call/1, Callee/2, Formal/3, Actual/3, Ret/2;
+    let opdecls = List.foldLeft((acc, x) -> match x {case Fact.OpDecl(name) => (name) :: acc case _ => acc}, List.empty(), facts);
+    let dfacts = inject decls, lets, calls, callees, formals, actuals, rets, opdecls 
+        into FunDecl/1, Let/2, Call/1, Callee/2, Formal/3, Actual/3, Ret/2, OpDecl/1;
     let x = query rules, dfacts select (x,y) from PosFun(x,y);
     x
 
@@ -44,6 +51,8 @@ enum Fact with Eq, Order, ToString {
     case Formal(String, String, Int32)
     case Actual(String, String, Int32)
     case Ret(String, String)
+
+    case OpDecl(String)
 }
 
 /// Collects facts from inside an expression: nested lambdas contribute their
@@ -57,7 +66,7 @@ def collectFactsExpr(expr: Ast.Expr): List[Fact] =
         case Binary(e1, _, e2)   => collectFactsExpr(e1) ++ collectFactsExpr(e2)
         case Call(f, args)       => collectFactsExpr(f) ++ List.flatMap(collectFactsExpr, args)
         case IfThenElse(c, a, b) => collectFactsExpr(c) ++ collectFactsExpr(a) ++ collectFactsExpr(b)
-        case Ast.Expr.OpCall(_, _)  => ??? // TODO: effect facts
+        case Ast.Expr.OpCall(_, _)  => List.empty()
         case Ast.Expr.Handler(_, _) => ??? // TODO: effect facts
         case _                    => Nil
     }
@@ -97,8 +106,12 @@ def collectFactsFDecl(fdecl: Ast.FunDecl): List[Fact] =
 def collectFactsFragment(fragment: Ast.Fragment): List[Fact] =
     match fragment {
         case Ast.Fragment.FunDecl(fdecl) => collectFactsFDecl(fdecl)
-        case Ast.Fragment.EffDecl(_)     => ??? // TODO: effect facts
+        case Ast.Fragment.EffDecl(edecl) => collectFactsEffDecl(edecl)
     }
+
+def collectFactsEffDecl(decl: EffDecl): List[Fact] = 
+    let EffDecl.EffDecl(_name, ops) = decl;
+    ops |> List.map(match Ast.OpDecl.OpDecl(name, _) -> Fact.OpDecl(name))
 
 //recursive decent
 def collectFactsProgram(program: Program): List[Fact] = 
