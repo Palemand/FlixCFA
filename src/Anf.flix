@@ -16,7 +16,8 @@
 ///     matched by name between `OpCall` and `OpImpl`, so like lambda labels they are
 ///     never renamed.
 ///   - `OpCall` is a compound (bound to a temporary like `Call`).
-///   - `Handler` is a value (atomic, like `Lambda`); each rule is normalized like a
+///   - `Handler` is a value (atomic, like `Lambda`) named with a fresh `handler%n`
+///     (the surface handler is anonymous); each rule is normalized like a
 ///     function, its params (incl. the continuation `k`, the last one) are freshened.
 ///   - `run { e } with h` is sugar for thunking and has no flat counterpart: it becomes
 ///     `let t = h'(thunk%n)` where `thunk%n` is a fresh-labelled nullary `Lambda` whose
@@ -193,9 +194,11 @@ pub mod Anf {
                 let (v, st2) = nextFresh(st1, "t");
                 (sa ++ (LetStm(Let(v, OpCall(op, ta))) :: Nil), Var(v), st2)
             case SurfaceExpr.Handler(effName, impls) =>
-                // a handler is a value; each rule is normalized like a function
-                let (impls1, st1) = anfOpImpls(st, impls);
-                (Nil, Handler(effName, impls1), st1)
+                // a handler is a value; it gets a fresh name `handler%n` (minted before
+                // its rules), and each rule is normalized like a function
+                let (name, st1) = nextFresh(st, "handler");
+                let (impls1, st2) = anfOpImpls(st1, impls);
+                (Nil, Handler(name, effName, impls1), st2)
             case SurfaceExpr.Run(body, h) =>
                 // run { body } with h  ==>  let t = h'(thunk%n), thunk%n = () -> body
                 let (sh, th, st1) = anfExpr(st, h);
@@ -244,7 +247,7 @@ pub mod Anf {
             case Var(_)    => true
             case Unit      => true
             case Lambda(_) => true
-            case Handler(_, _) => true
+            case Handler(_, _, _) => true
             case _         => false
         }
 
@@ -300,7 +303,7 @@ pub mod Anf {
     def exprAnfOk(e: Expr): Bool =
         match e {
             case Lambda(fd)          => funDeclAnfOk(fd)
-            case Handler(_, impls)   => List.forAll(opImplAnfOk, impls)
+            case Handler(_, _, impls) => List.forAll(opImplAnfOk, impls)
             case OpCall(_, args)     => List.forAll(x -> isAtomic(x) and exprAnfOk(x), args)
             case Unary(_, e1)        => isAtomic(e1) and exprAnfOk(e1)
             case Binary(e1, _, e2)   => isAtomic(e1) and exprAnfOk(e1) and isAtomic(e2) and exprAnfOk(e2)
@@ -317,7 +320,7 @@ pub mod Anf {
         if (not isAtomic(e)) false
         else match e {
             case Lambda(fd) => funDeclAnfOk(fd)
-            case Handler(_, impls) => List.forAll(opImplAnfOk, impls)
+            case Handler(_, _, impls) => List.forAll(opImplAnfOk, impls)
             case _           => true
         }
 

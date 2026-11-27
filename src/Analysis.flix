@@ -18,7 +18,7 @@ def solver(program: Ast.Program): Vector[(String, String)] =
         // Ret(r, f)         -- r is the return expression of function f
         // Handler(e)        -- e is the effect handled by the handler
         // OpDecl(o)         -- o is the operation declared
-        // OpImpl(o)         -- o is the operation implemented
+        // OpImpl(h, o)      -- h is the handler of the implementation, o is the operation implemented
 
         // PosFun(x, y) means "x ∈ [[y]]" (y points to x), consistently in all rules.
 
@@ -31,7 +31,7 @@ def solver(program: Ast.Program): Vector[(String, String)] =
         PosFun(o, c) :- Call(c), Callee(c, g), PosFun(f, g), Ret(r, f), PosFun(o, r).
 
         PosFun(x, x) :- OpDecl(x).
-        PosFun(x, y) :- OpImpl(x), OpDecl(y).
+        PosFun("${h}.${x}", y) :- OpImpl(h, x), OpDecl(y).
     };
     let facts = collectFactsProgram(program);
     let decls = List.foldLeft((acc, x) -> match x {case Fact.FunDecl(str) => str :: acc case _ => acc}, List.empty(), facts);
@@ -42,9 +42,9 @@ def solver(program: Ast.Program): Vector[(String, String)] =
     let actuals = List.foldLeft((acc, x) -> match x {case Fact.Actual(str, str2, i) => (str, str2, i) :: acc case _ => acc}, List.empty(), facts);
     let rets = List.foldLeft((acc, x) -> match x {case Fact.Ret(str, str2) => (str, str2) :: acc case _ => acc}, List.empty(), facts);
     let opdecls = List.foldLeft((acc, x) -> match x {case Fact.OpDecl(name) => (name) :: acc case _ => acc}, List.empty(), facts);
-    let opimpls = List.foldLeft((acc, x) -> match x {case Fact.OpImpl(name) => (name) :: acc case _ => acc}, List.empty(), facts);
+    let opimpls = List.foldLeft((acc, x) -> match x {case Fact.OpImpl(effname, name) => (effname, name) :: acc case _ => acc}, List.empty(), facts);
     let dfacts = inject decls, lets, calls, callees, formals, actuals, rets, opdecls, opimpls 
-        into FunDecl/1, Let/2, Call/1, Callee/2, Formal/3, Actual/3, Ret/2, OpDecl/1, OpImpl/1;
+        into FunDecl/1, Let/2, Call/1, Callee/2, Formal/3, Actual/3, Ret/2, OpDecl/1, OpImpl/2;
     let x = query rules, dfacts select (x,y) from PosFun(x,y);
     x
 
@@ -58,7 +58,7 @@ enum Fact with Eq, Order, ToString {
     case Ret(String, String)
 
     case OpDecl(String)
-    case OpImpl(String)
+    case OpImpl(String, String)
 }
 
 /// Collects facts from inside an expression: nested lambdas contribute their
@@ -73,13 +73,13 @@ def collectFactsExpr(expr: Ast.Expr): List[Fact] =
         case Call(f, args)       => collectFactsExpr(f) ++ List.flatMap(collectFactsExpr, args)
         case IfThenElse(c, a, b) => collectFactsExpr(c) ++ collectFactsExpr(a) ++ collectFactsExpr(b)
         case Ast.Expr.OpCall(_, eprs) => List.flatMap(collectFactsExpr, eprs) 
-        case Ast.Expr.Handler(_effName, opimpls) =>  List.flatMap(collectFactsOpImpl, opimpls)
+        case Ast.Expr.Handler(hName, _effName, opimpls) =>  List.flatMap(collectFactsOpImpl(hName), opimpls)
         case _                    => Nil
     }
 
-def collectFactsOpImpl(impl: Ast.OpImpl): List[Fact] = 
+def collectFactsOpImpl(effName: String, impl: Ast.OpImpl): List[Fact] = 
     let Ast.OpImpl.OpImpl(name, _params, stms, ret) = impl;
-    Fact.OpImpl(name) :: collectFactsExpr(ret) ++ List.flatMap(collectFactsStm, stms)
+    Fact.OpImpl(effName, name) :: collectFactsExpr(ret) ++ List.flatMap(collectFactsStm, stms)
 
 def collectFactsStm(stm: Ast.Statement): List[Fact] =
     match stm {

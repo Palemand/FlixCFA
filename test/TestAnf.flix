@@ -191,9 +191,10 @@ def testAnfOpCall(): Unit \ Assert =
 // ANF: the run block becomes a call of the (atomic) handler on a fresh thunk;
 // the body's statements stay inside the thunk:
 //   def h%0(f%1) =
-//       let t%7 = (handler E { def E.op(x%2, k%3) = let t%4 = k%3(x%2); t%4 })(thunk%5);
-//       t%7
-//   where thunk%5 = () -> let t%6 = f%1(1); t%6
+//       let t%8 = (handler%2 E { def E.op(x%3, k%4) = let t%5 = k%4(x%3); t%5 })(thunk%6);
+//       t%8
+//   where thunk%6 = () -> let t%7 = f%1(1); t%7
+// (the handler name is minted before its rules)
 @Test
 def testAnfRun(): Unit \ Assert =
     let input = SurfaceProgram(
@@ -203,17 +204,17 @@ def testAnfRun(): Unit \ Assert =
                 SurfaceExpr.Handler("E",
                     SurfaceOpImpl("E.op", "x" :: "k" :: Nil,
                         SurfaceExpr.Call(SurfaceExpr.Var("k"), SurfaceExpr.Var("x") :: Nil)) :: Nil)))) :: Nil);
-    let hnd = Handler("E",
-        OpImpl("E.op", "x%2" :: "k%3" :: Nil,
-            LetStm(Let("t%4", Call(Var("k%3"), Var("x%2") :: Nil))) :: Nil,
-            Var("t%4")) :: Nil);
-    let thunk = Lambda(FunDecl("thunk%5", Nil,
-        LetStm(Let("t%6", Call(Var("f%1"), Int(1) :: Nil))) :: Nil,
-        Var("t%6")));
+    let hnd = Handler("handler%2", "E",
+        OpImpl("E.op", "x%3" :: "k%4" :: Nil,
+            LetStm(Let("t%5", Call(Var("k%4"), Var("x%3") :: Nil))) :: Nil,
+            Var("t%5")) :: Nil);
+    let thunk = Lambda(FunDecl("thunk%6", Nil,
+        LetStm(Let("t%7", Call(Var("f%1"), Int(1) :: Nil))) :: Nil,
+        Var("t%7")));
     let expected = Program(
         Ast.Fragment.FunDecl(FunDecl("h%0", "f%1" :: Nil,
-            LetStm(Let("t%7", Call(hnd, thunk :: Nil))) :: Nil,
-            Var("t%7"))) :: Nil);
+            LetStm(Let("t%8", Call(hnd, thunk :: Nil))) :: Nil,
+            Var("t%8"))) :: Nil);
     let actual = Anf.program(input);
     Assert.assertEq({expected = expected}, actual);
     Assert.assertTrue(Anf.isAnf(actual))
