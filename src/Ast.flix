@@ -1,13 +1,31 @@
 mod Ast {
+    use Ast.OpImpl
+    use Ast.SurfaceExpr
+    use Ast.SurfaceFrag
     // ── Surface layer: output of Deserialize, input of Anf ──────────
 
-    pub enum SurfaceProgram (List[SurfaceFunDecl]) with Eq, Order, ToString
+    pub enum SurfaceProgram (List[SurfaceFrag]) with Eq, Order, ToString
+
+    pub enum SurfaceFrag with Eq, Order, ToString {
+        case EffDecl(String, List[SurfaceOpDecl])
+        case SurfaceFunDecl (SurfaceFunDecl)
+    }
+
+    pub enum SurfaceFunDecl(String, List[String], SurfaceExpr) with Eq, Order, ToString
+
+    pub enum SurfaceOpDecl(String, List[String]) with Eq, Order, ToString
+
+    pub enum SurfaceOpImpl(String, List[String], SurfaceExpr) with Eq, Order, ToString
 
     /// A surface function: name/label, params, body. Top-level defs use their
     /// name, lambdas a loc-derived label `lam$<line>$<col>`.
-    pub enum SurfaceFunDecl (String, List[String], SurfaceExpr) with Eq, Order, ToString
 
     pub enum SurfaceExpr with Eq, Order, ToString {
+        // Effects
+        case OpCall(String, List[SurfaceExpr])
+        case Run(SurfaceExpr, SurfaceExpr) // run { expr } with expr
+        case Handler(String, List[SurfaceOpImpl])
+
         // binding forms
         case Let (String, SurfaceExpr, SurfaceExpr)                    // let x = e1; e2
         case LocalDef (String, List[String], SurfaceExpr, SurfaceExpr) // def g(ps) = e1; e2
@@ -32,8 +50,12 @@ mod Ast {
 
     pub enum Fragment with Eq, Order, ToString {
         case FunDecl (FunDecl)
-        //no effects yet!
+        case EffDecl (EffDecl)
     }
+
+    pub enum EffDecl (String, List[OpDecl]) with Eq, Order, ToString
+
+    pub enum OpDecl (String, List[String]) with Eq, Order, ToString
 
     /// A function with a unique label: top-level defs and local defs use their
     /// (unique) binder name, lambdas use a loc-derived label `lam$<line>$<col>`.
@@ -46,7 +68,13 @@ mod Ast {
 
     pub enum Let (String, Expr) with Eq, Order, ToString
 
+    pub enum OpImpl(String, List[String], List[Statement], Expr) with Eq, Order, ToString
+
     pub enum Expr with Eq, Order, ToString {
+        // Effects
+        case Handler (String, List[OpImpl])
+        case OpCall(String, List[Expr])
+
         //values
         case Int (Int32)
         case Bool (Bool)
