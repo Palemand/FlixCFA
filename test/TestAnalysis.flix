@@ -10,10 +10,10 @@ use Ast.BinOp
 @Test
 def testPosFunLetAliasOrder(): Unit \ Assert =
     let p = SurfaceProgram(
-        SurfaceFunDecl("foo", Nil, Int(42)) ::
-        SurfaceFunDecl("bar", Nil,
+        Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("foo", Nil, Int(42))) ::
+        Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("bar", Nil,
             Let("f", Var("foo"),
-                Let("r", Call(Var("f"), Int(1) :: Nil), Var("r")))) :: Nil);
+                Let("r", Call(Var("f"), Int(1) :: Nil), Var("r"))))) :: Nil);
     let res = solver(Anf.program(p));
     // ANF renames top-level defs first: foo%0, bar%1; then bar's binder f%2
     Assert.assertTrue(Vector.exists(q -> fst(q) == "foo%0" and snd(q) == "f%2", res));
@@ -29,13 +29,13 @@ def testPosFunLetAliasOrder(): Unit \ Assert =
 @Test
 def testPosFunLetInIfBranch(): Unit \ Assert =
     let p = SurfaceProgram(
-        SurfaceFunDecl("bar", "f" :: Nil, Call(Var("f"), Int(2) :: Nil)) ::
-        SurfaceFunDecl("inc", "x" :: Nil, Binary(Var("x"), BinOp.Add, Int(1))) ::
-        SurfaceFunDecl("dec", "x" :: Nil, Binary(Var("x"), BinOp.Sub, Int(1))) ::
-        SurfaceFunDecl("baz", Nil,
+        Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("bar", "f" :: Nil, Call(Var("f"), Int(2) :: Nil))) ::
+        Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("inc", "x" :: Nil, Binary(Var("x"), BinOp.Add, Int(1)))) ::
+        Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("dec", "x" :: Nil, Binary(Var("x"), BinOp.Sub, Int(1)))) ::
+        Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("baz", Nil,
             IfThenElse(Bool(true),
                 Let("g", Var("inc"), Call(Var("bar"), Var("g") :: Nil)),
-                Call(Var("bar"), Var("dec") :: Nil))) :: Nil);
+                Call(Var("bar"), Var("dec") :: Nil)))) :: Nil);
     let res = solver(Anf.program(p));
     Assert.assertTrue(Vector.exists(q -> fst(q) == "inc%1" and snd(q) == "g%10", res));
     Assert.assertTrue(Vector.exists(q -> fst(q) == "inc%1" and snd(q) == "f%4", res));

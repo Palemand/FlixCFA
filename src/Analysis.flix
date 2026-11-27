@@ -57,6 +57,8 @@ def collectFactsExpr(expr: Ast.Expr): List[Fact] =
         case Binary(e1, _, e2)   => collectFactsExpr(e1) ++ collectFactsExpr(e2)
         case Call(f, args)       => collectFactsExpr(f) ++ List.flatMap(collectFactsExpr, args)
         case IfThenElse(c, a, b) => collectFactsExpr(c) ++ collectFactsExpr(a) ++ collectFactsExpr(b)
+        case Ast.Expr.OpCall(_, _)  => ??? // TODO: effect facts
+        case Ast.Expr.Handler(_, _) => ??? // TODO: effect facts
         case _                    => Nil
     }
 
@@ -95,6 +97,7 @@ def collectFactsFDecl(fdecl: Ast.FunDecl): List[Fact] =
 def collectFactsFragment(fragment: Ast.Fragment): List[Fact] =
     match fragment {
         case Ast.Fragment.FunDecl(fdecl) => collectFactsFDecl(fdecl)
+        case Ast.Fragment.EffDecl(_)     => ??? // TODO: effect facts
     }
 
 //recursive decent

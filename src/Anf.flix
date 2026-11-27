@@ -7,9 +7,20 @@
 ///      lambda labels (`lam$<line>$<col>`) are already unique and are kept as-is --
 ///      they are not binders, so they are never freshened nor added to the env;
 ///   2. every `FunDecl` body is a list of statements followed by an atomic tail
-///      (atomic = Int | Bool | Var | Unit | Lambda);
-///   3. every let rhs is simple: atomic, or Unary/Binary/Call/IfThenElse
+///      (atomic = Int | Bool | Var | Unit | Lambda | Handler);
+///   3. every let rhs is simple: atomic, or Unary/Binary/Call/IfThenElse/OpCall
 ///      whose immediate subexpressions are all atomic.
+///
+/// Effects:
+///   - `EffDecl`s are passed through unchanged. Op names (`E.op`) are global symbols
+///     matched by name between `OpCall` and `OpImpl`, so like lambda labels they are
+///     never renamed.
+///   - `OpCall` is a compound (bound to a temporary like `Call`).
+///   - `Handler` is a value (atomic, like `Lambda`); each rule is normalized like a
+///     function, its params (incl. the continuation `k`, the last one) are freshened.
+///   - `run { e } with h` is sugar for thunking and has no flat counterpart: it becomes
+///     `let t = h'(thunk%n)` where `thunk%n` is a fresh-labelled nullary `Lambda` whose
+///     body is the ANF of `e` (the body's statements stay inside the thunk).
 ///
 /// Surface `Let`s in nested positions (e.g. inside an if-branch or a call argument)
 /// are hoisted into the enclosing statement list; this is sound for the
@@ -24,13 +35,19 @@
 ///
 pub mod Anf {
 
-    use Ast.{Program, Fragment, FunDecl, Statement, Let, Expr, SurfaceProgram, SurfaceFunDecl, SurfaceExpr}
+    use Ast.{Program, Fragment, FunDecl, Statement, Let, Expr, EffDecl, OpDecl, OpImpl,
+             SurfaceProgram, SurfaceFrag, SurfaceFunDecl, SurfaceOpDecl, SurfaceOpImpl, SurfaceExpr}
     use Ast.Program.Program
     use Ast.FunDecl.FunDecl
     use Ast.Let.Let
+    use Ast.EffDecl.EffDecl
+    use Ast.OpDecl.OpDecl
+    use Ast.OpImpl.OpImpl
     use Ast.SurfaceProgram.SurfaceProgram
     use Ast.SurfaceFunDecl.SurfaceFunDecl
-    use Ast.Expr.{Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse}
+    use Ast.SurfaceOpDecl.SurfaceOpDecl
+    use Ast.SurfaceOpImpl.SurfaceOpImpl
+    use Ast.Expr.{Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse, OpCall, Handler}
     use Ast.Statement.{LetStm, FunDeclStm}
 
     /// A normalization state: fresh-name counter and renaming environment.
@@ -63,20 +80,23 @@ pub mod Anf {
     /// Normalizes a whole program to ANF.
     ///
     pub def program(p: SurfaceProgram): Program =
-        let SurfaceProgram(defs) = p;
-        let st0 = registerTopLevel((0, Map.empty()), defs);
-        let (out, _) = anfDefs(st0, defs);
+        let SurfaceProgram(frags) = p;
+        let st0 = registerTopLevel((0, Map.empty()), frags);
+        let (out, _) = anfFrags(st0, frags);
         Program(out)
 
     /// Pre-registers every top-level def name with a fresh name in the env, so
     /// that references to top-level defs (which use the same plain name, e.g.
     /// ApplyDef targets) are renamed consistently with their FunDecl binder.
-    def registerTopLevel(st: St, defs: List[SurfaceFunDecl]): St =
-        match defs {
+    /// Effect declarations bind nothing.
+    def registerTopLevel(st: St, frags: List[SurfaceFrag]): St =
+        match frags {
             case Nil => st
-            case SurfaceFunDecl(name, _, _) :: rest =>
+            case Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl(name, _, _)) :: rest =>
                 let (name1, st1) = nextFresh(st, name);
                 registerTopLevel(extendEnv(st1, name, name1), rest)
+            case Ast.SurfaceFrag.EffDecl(_, _) :: rest =>
+                registerTopLevel(st, rest)
         }
 
     /// Convenience wrapper for tests: normalize a single expression.
@@ -84,13 +104,18 @@ pub mod Anf {
         let (stmts, t, _) = anfExpr((0, Map.empty()), e);
         (stmts, t)
 
-    def anfDefs(st: St, defs: List[SurfaceFunDecl]): (List[Fragment], St) =
-        match defs {
+    def anfFrags(st: St, frags: List[SurfaceFrag]): (List[Fragment], St) =
+        match frags {
             case Nil => (Nil, st)
-            case d :: rest =>
+            case Ast.SurfaceFrag.SurfaceFunDecl(d) :: rest =>
                 let (f1, st1) = anfDef(st, d);
-                let (rest1, st2) = anfDefs(st1, rest);
+                let (rest1, st2) = anfFrags(st1, rest);
                 (f1 :: rest1, st2)
+            case Ast.SurfaceFrag.EffDecl(name, ops) :: rest =>
+                // declarations carry no code: passed through unchanged
+                let f1 = Ast.Fragment.EffDecl(EffDecl(name, List.map(d -> { let SurfaceOpDecl(op, ps) = d; OpDecl(op, ps) }, ops)));
+                let (rest1, st1) = anfFrags(st, rest);
+                (f1 :: rest1, st1)
         }
 
     def anfDef(st: St, d: SurfaceFunDecl): (Fragment, St) =
@@ -163,6 +188,22 @@ pub mod Anf {
                 let (sa, ta, st2) = anfExprs(st1, args);
                 let (v, st3) = nextFresh(st2, "t");
                 (sf ++ sa ++ (LetStm(Let(v, Call(tf, ta))) :: Nil), Var(v), st3)
+            case SurfaceExpr.OpCall(op, args) =>
+                let (sa, ta, st1) = anfExprs(st, args);
+                let (v, st2) = nextFresh(st1, "t");
+                (sa ++ (LetStm(Let(v, OpCall(op, ta))) :: Nil), Var(v), st2)
+            case SurfaceExpr.Handler(effName, impls) =>
+                // a handler is a value; each rule is normalized like a function
+                let (impls1, st1) = anfOpImpls(st, impls);
+                (Nil, Handler(effName, impls1), st1)
+            case SurfaceExpr.Run(body, h) =>
+                // run { body } with h  ==>  let t = h'(thunk%n), thunk%n = () -> body
+                let (sh, th, st1) = anfExpr(st, h);
+                let (label, st2) = nextFresh(st1, "thunk");
+                let (sb, tb, st3) = anfExpr(st2, body);
+                let thunk = Lambda(FunDecl(label, Nil, sb, tb));
+                let (v, st4) = nextFresh(restoreEnv(st3, st1), "t");
+                (sh ++ (LetStm(Let(v, Call(th, thunk :: Nil))) :: Nil), Var(v), restoreEnv(st4, st))
             case SurfaceExpr.IfThenElse(c, a, b) =>
                 // branch statements are hoisted before the if (no effects yet)
                 let (sc, tc, st1) = anfExpr(st, c);
@@ -170,6 +211,17 @@ pub mod Anf {
                 let (sb, tb, st3) = anfExpr(st2, b);
                 let (v, st4) = nextFresh(st3, "t");
                 (sc ++ sa ++ sb ++ (LetStm(Let(v, IfThenElse(tc, ta, tb))) :: Nil), Var(v), st4)
+        }
+
+    /// Normalizes handler rules; each rule's params (incl. the continuation) are fresh
+    /// and scoped to that rule.
+    def anfOpImpls(st: St, impls: List[SurfaceOpImpl]): (List[OpImpl], St) =
+        match impls {
+            case Nil => (Nil, st)
+            case SurfaceOpImpl(op, params, body) :: rest =>
+                let (params1, stmts1, tail1, st1) = anfFun(st, params, body);
+                let (rest1, st2) = anfOpImpls(restoreEnv(st1, st), rest);
+                (OpImpl(op, params1, stmts1, tail1) :: rest1, st2)
         }
 
     /// Normalizes a list of expressions; every returned tail is atomic.
@@ -183,7 +235,7 @@ pub mod Anf {
         }
 
     ///
-    /// Returns true if `e` is atomic (Int | Bool | Var | Unit | Lambda).
+    /// Returns true if `e` is atomic (Int | Bool | Var | Unit | Lambda | Handler).
     ///
     pub def isAtomic(e: Expr): Bool =
         match e {
@@ -192,6 +244,7 @@ pub mod Anf {
             case Var(_)    => true
             case Unit      => true
             case Lambda(_) => true
+            case Handler(_, _) => true
             case _         => false
         }
 
@@ -206,6 +259,7 @@ pub mod Anf {
             case Binary(e1, _, e2)   => isAtomic(e1) and isAtomic(e2)
             case Call(f, args)       => isAtomic(f) and List.forAll(isAtomic, args)
             case IfThenElse(c, a, b) => isAtomic(c) and isAtomic(a) and isAtomic(b)
+            case OpCall(_, args)     => List.forAll(isAtomic, args)
             case _                    => false
         }
 
@@ -226,6 +280,7 @@ pub mod Anf {
         match f {
             case Ast.Fragment.FunDecl(FunDecl(name, params, stmts, _)) =>
                 name :: params ++ List.foldLeft((acc, st) -> acc ++ stmtBinders(st), Nil, stmts)
+            case Ast.Fragment.EffDecl(_) => Nil
         }
 
     def stmtBinders(s: Statement): List[String] =
@@ -238,12 +293,15 @@ pub mod Anf {
     def fragAnfOk(f: Fragment): Bool =
         match f {
             case Ast.Fragment.FunDecl(fd) => funDeclAnfOk(fd)
+            case Ast.Fragment.EffDecl(_)  => true
         }
 
     /// Full check of an expression: simple rhs shape, and any lambda bodies are ANF too.
     def exprAnfOk(e: Expr): Bool =
         match e {
             case Lambda(fd)          => funDeclAnfOk(fd)
+            case Handler(_, impls)   => List.forAll(opImplAnfOk, impls)
+            case OpCall(_, args)     => List.forAll(x -> isAtomic(x) and exprAnfOk(x), args)
             case Unary(_, e1)        => isAtomic(e1) and exprAnfOk(e1)
             case Binary(e1, _, e2)   => isAtomic(e1) and exprAnfOk(e1) and isAtomic(e2) and exprAnfOk(e2)
             case Call(f, args)       => isAtomic(f) and exprAnfOk(f)
@@ -259,8 +317,14 @@ pub mod Anf {
         if (not isAtomic(e)) false
         else match e {
             case Lambda(fd) => funDeclAnfOk(fd)
+            case Handler(_, impls) => List.forAll(opImplAnfOk, impls)
             case _           => true
         }
+
+    /// A handler rule must have an ANF body, like a function.
+    def opImplAnfOk(i: OpImpl): Bool =
+        let OpImpl(_, _, stmts, tail) = i;
+        List.forAll(stmtAnfOk, stmts) and tailAnfOk(tail)
 
     def funDeclAnfOk(fd: FunDecl): Bool =
         let FunDecl(_, _, stmts, tail) = fd;

@@ -4,7 +4,9 @@
 /// The dump (see ../CFAFlix/main/src/ca/uwaterloo/flix/language/dbg/AstJsonDumper.scala)
 /// is the TypedAst after the Dependencies phase, one JSON file per user source file at
 /// `build/asts/json/<cwd-relative source path>.json`:
-///   - top level: `{"source": ..., "defs": [...]}`
+///   - top level: `{"source": ..., "effects": [...], "defs": [...]}`
+///     (`effects` is optional: dumps from before the dumper emitted it have none)
+///   - effect: `{"name", "ops": [{"name", "fparams", ...}]}`, op names qualified (`MyEff.inc`)
 ///   - def:  `{"name", "fparams": [{"sym", "name", ...}], "body", ...}`
 ///   - expr: `{"kind", "type", "eff", "loc", ...per-case fields...}`
 /// Vars/binders carry `"sym"` = `"name$id"` (unique per binding) -- used directly as
@@ -19,8 +21,9 @@
 ///
 /// Supported subset: Cst, Var, Lambda, ApplyClo, ApplyDef, ApplyLocalDef, ApplySig
 /// (operators), Unary/Binary (bool ops), IfThenElse, Ascribe, Let, LocalDef, Stm,
-/// Discard. Anything else (match, tags, tuples, records, effects, channels, ...)
-/// is a hard error naming the kind and source location.
+/// Discard, ApplyOp (effect operation call), Handler, RunWith. Handler rules keep the
+/// continuation as their last parameter. Anything else (match, tags, tuples, records,
+/// channels, ...) is a hard error naming the kind and source location.
 ///
 mod Deserialize {
 
@@ -32,10 +35,13 @@ mod Deserialize {
     use Util.Json.Json.{JArray, JObject, JString, JBool, JNumber}
     use Result.{Ok, Err}
     use Option.{Some, None}
-    use Ast.{SurfaceProgram, SurfaceFunDecl, SurfaceExpr, UnOp, BinOp}
+    use Ast.{SurfaceProgram, SurfaceFrag, SurfaceFunDecl, SurfaceOpDecl, SurfaceOpImpl, SurfaceExpr, UnOp, BinOp}
     use Ast.SurfaceProgram.SurfaceProgram
     use Ast.SurfaceFunDecl.SurfaceFunDecl
-    use Ast.SurfaceExpr.{Let, LocalDef, Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse}
+    use Ast.SurfaceOpDecl.SurfaceOpDecl
+    use Ast.SurfaceOpImpl.SurfaceOpImpl
+    use Ast.SurfaceExpr.{Let, LocalDef, Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse,
+                         OpCall, Run, Handler}
 
     ///
     /// Reads and deserializes a dumped-AST JSON file.
@@ -60,9 +66,14 @@ mod Deserialize {
     ///
     /// Deserializes an already-parsed JSON value.
     ///
+    /// Fragments: effect declarations first, then defs.
+    ///
     pub def programFromJson(j: Json): Result[String, SurfaceProgram] =
+        andThen(optArrField(j, "effects"), effs ->
+        andThen(mapM(effFromJson, effs), effFrags ->
         andThen(arrField(j, "defs"), defs ->
-            mapR(ds -> SurfaceProgram(ds), mapM(defFromJson, Vector.toList(defs))))
+        andThen(mapM(defFromJson, Vector.toList(defs)), defFrags ->
+            Ok(SurfaceProgram(effFrags ++ defFrags))))))
 
     // ── Result helpers ──────────────────────────────────────────────
 
@@ -137,6 +148,15 @@ mod Deserialize {
             case _         => Err("field '" + k + "' is not an array")
         })
 
+    /// An optional array field: a missing field is the empty list.
+    def optArrField(j: Json, k: String): Result[String, List[Json]] =
+        andThen(asObj(j), m ->
+            match Map.get(k, m) {
+                case None            => Ok(Nil)
+                case Some(JArray(a)) => Ok(Vector.toList(a))
+                case Some(_)         => Err("field '" + k + "' is not an array")
+            })
+
     def kindOf(j: Json): Result[String, String] = strField(j, "kind")
 
     def locStr(j: Json): String =
@@ -153,14 +173,29 @@ mod Deserialize {
 
     // ── Defs and bodies ─────────────────────────────────────────────
 
-    def defFromJson(d: Json): Result[String, SurfaceFunDecl] =
+    def defFromJson(d: Json): Result[String, SurfaceFrag] =
         match r2(strField(d, "name"), arrField(d, "fparams")) {
             case Err(e) => Err(e)
             case Ok((name, fparams)) =>
                 match r2(paramSyms(fparams), fieldAs(d, "body", exprFromJson)) {
                     case Err(e) => Err(e)
-                    case Ok((params, body)) => Ok(SurfaceFunDecl(name, params, body))
+                    case Ok((params, body)) => Ok(Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl(name, params, body)))
                 }
+        }
+
+    /// `eff E { def op(ps): T ... }`; op names are qualified (`E.op`).
+    def effFromJson(e: Json): Result[String, SurfaceFrag] =
+        match r2(strField(e, "name"), arrField(e, "ops")) {
+            case Err(err) => Err(err)
+            case Ok((name, ops)) =>
+                mapR(ds -> Ast.SurfaceFrag.EffDecl(name, ds), mapM(opDeclFromJson, Vector.toList(ops)))
+        }
+
+    /// An op declaration; nullary ops lose their synthetic `_unit$...` param like defs.
+    def opDeclFromJson(o: Json): Result[String, SurfaceOpDecl] =
+        match r2(strField(o, "name"), arrField(o, "fparams")) {
+            case Err(e) => Err(e)
+            case Ok((name, fparams)) => mapR(ps -> SurfaceOpDecl(name, ps), paramSyms(fparams))
         }
 
     /// Parameter syms, dropping the synthetic `_unit$...` param of nullary defs.
@@ -197,7 +232,9 @@ mod Deserialize {
                 case "ApplyDef"      => applySymFromJson(j)
                 case "ApplyLocalDef" => applySymFromJson(j)
                 case "ApplySig"      => applySigFromJson(j)
-                case "ApplyOp"       => errAt(j, "unsupported: effect operation call")
+                case "ApplyOp"       => applyOpFromJson(j)
+                case "Handler"       => handlerFromJson(j)
+                case "RunWith"       => runWithFromJson(j)
                 case "Unary"         => unaryFromJson(j)
                 case "Binary"        => binaryFromJson(j)
                 case "IfThenElse"    => ifFromJson(j)
@@ -383,6 +420,36 @@ mod Deserialize {
                     case _                 => false
                 }
             case _ => false
+        }
+
+    /// `E.op(args)`: effect operation call; target is the qualified op name.
+    def applyOpFromJson(j: Json): Result[String, SurfaceExpr] =
+        match r2(strField(j, "target"), arrField(j, "args")) {
+            case Err(e) => Err(e)
+            case Ok((target, args)) => mapR(argsE -> OpCall(target, argsE), mapM(exprFromJson, Vector.toList(args)))
+        }
+
+    /// `handler E { def op(ps, k) = body ... }`; the continuation `k` stays the last param.
+    def handlerFromJson(j: Json): Result[String, SurfaceExpr] =
+        match r2(strField(j, "effect"), arrField(j, "rules")) {
+            case Err(e) => Err(e)
+            case Ok((effName, rules)) => mapR(implsE -> Handler(effName, implsE), mapM(opImplFromJson, Vector.toList(rules)))
+        }
+
+    def opImplFromJson(r: Json): Result[String, SurfaceOpImpl] =
+        match r3(strField(r, "op"), fieldAs(r, "fparams", v -> match v {
+                     case JArray(a) => paramSyms(a)
+                     case _         => Err("field 'fparams' is not an array")
+                 }), fieldAs(r, "body", exprFromJson)) {
+            case Err(e)                   => Err(e)
+            case Ok((op, (params, body))) => Ok(SurfaceOpImpl(op, params, body))
+        }
+
+    /// `run { body } with handler`; `body` is the block itself, not a lambda.
+    def runWithFromJson(j: Json): Result[String, SurfaceExpr] =
+        match r2(fieldAs(j, "body", exprFromJson), fieldAs(j, "handler", exprFromJson)) {
+            case Err(e)      => Err(e)
+            case Ok((b, h)) => Ok(Run(b, h))
         }
 
     /// `ApplyClo` nodes are curried (one arg each); flatten into Call(f, args).
