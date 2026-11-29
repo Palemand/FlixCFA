@@ -62,49 +62,57 @@ enum Fact with Eq, Order, ToString {
 
     case OpDecl(String)
     case OpImpl(String, String)
-    case OpCall(String)
+    
 }
 
 /// Collects facts from inside an expression: nested lambdas contribute their
 /// own FunDecl facts (recursively), so a lambda buried in a call argument or a
 /// branch is not lost. Call sites themselves are collected in collectFactsStm,
 /// where the let binder gives the site its unique name.
-def collectFactsExpr(expr: Ast.Expr): List[Fact] =
+def collectFactsExpr(res: Ast.Expr, expr: Ast.Expr): List[Fact] =
     match expr {
         case Lambda(fd)          => collectFactsFDecl(fd)
-        case Unary(_, e)         => collectFactsExpr(e)
-        case Binary(e1, _, e2)   => collectFactsExpr(e1) ++ collectFactsExpr(e2)
-        case Call(f, args)       => collectFactsExpr(f) ++ List.flatMap(collectFactsExpr, args)
-        case IfThenElse(c, a, b) => collectFactsExpr(c) ++ collectFactsExpr(a) ++ collectFactsExpr(b)
-        case Ast.Expr.OpCall(op, _cont, eprs) => Fact.OpCall(op) :: List.flatMap(collectFactsExpr, eprs)
-        case Ast.Expr.Handler(hName, _effName, opimpls) =>  List.flatMap(collectFactsOpImpl(hName), opimpls)
+        case Unary(_, e)         => collectFactsExpr(res, e)
+        case Binary(e1, _, e2)   => collectFactsExpr(res, e1) ++ collectFactsExpr(res, e2)
+        case Call(f, args)       => collectFactsExpr(res, f) ++ List.flatMap(collectFactsExpr(res), args)
+        case IfThenElse(c, a, b) => collectFactsExpr(res, c) ++ collectFactsExpr(res, a) ++ collectFactsExpr(res ,b)
+        case Ast.Expr.Handler(hName, _effName, opimpls) =>  List.flatMap(collectFactsOpImpl(hName, res), opimpls)
         case _                    => Nil
     }
 
-def collectFactsOpImpl(effName: String, impl: Ast.OpImpl): List[Fact] = 
+def collectFactsOpImpl(effName: String, res: Ast.Expr, impl: Ast.OpImpl): List[Fact] = 
     let Ast.OpImpl.OpImpl(_label, name, _params, stms, ret) = impl;
-    Fact.OpImpl(effName, name) :: collectFactsExpr(ret) ++ List.flatMap(collectFactsStm, stms)
+    Fact.OpImpl(effName, name) :: collectFactsExpr(res, ret) ++ List.flatMap(collectFactsStm(res), stms)
 
-def collectFactsStm(stm: Ast.Statement): List[Fact] =
+def collectFactsStm(res: Ast.Expr, stm: Ast.Statement): List[Fact] =
     match stm {
         // let c = g(a1, ..., an);  -- the binder c is the call site
         case Ast.Statement.LetStm(Ast.Let.Let(c, Call(f, args))) =>
             Fact.Call(c)
             :: Fact.Callee(c, Ast.exprToString(f))
             :: List.mapWithIndex((i, a) -> Fact.Actual(c, Ast.exprToString(a), i), args)
-            ++ collectFactsExpr(Call(f, args))
+            ++ collectFactsExpr(res, Call(f, args))
         // let x = if c then a else b;  -- post-ANF the branches are atomic
         case Ast.Statement.LetStm(Ast.Let.Let(x, IfThenElse(c, a, b))) =>
             Fact.Let(x, Ast.exprToString(a))
             :: Fact.Let(x, Ast.exprToString(b))
-            :: collectFactsExpr(IfThenElse(c, a, b))
+            :: collectFactsExpr(res, IfThenElse(c, a, b))
+        case Ast.Statement.LetStm(Ast.Let.Let(x, Ast.Expr.OpCall(opName, Ast.Cont.Cont(cont), args))) => 
+            Fact.FunDecl(cont) // adding the "callable" continuation
+            :: Fact.Formal("${cont}.p", cont, 0) //single (just like me frfr) formal param for continuation. 
+            :: Fact.Ret(Ast.exprToString(res), cont) // adding the return of the continuation
+            :: Fact.Call(x)
+            :: Fact.Callee(x, opName)
+            :: List.mapWithIndex((i, a) -> Fact.Actual(x, Ast.exprToString(a), i), args)
+            ++ List.flatMap(collectFactsExpr(res), args)
+            
         case Ast.Statement.LetStm(Ast.Let.Let(x, e)) =>
             let head = match e {
                 case Var(_)     => Fact.Let(x, Ast.exprToString(e)) :: Nil
                 case Lambda(_) => Fact.Let(x, Ast.exprToString(e)) :: Nil
                 case _           => Nil
             };
-            head ++ collectFactsExpr(e)
+            head ++ collectFactsExpr(res, e)
         case Ast.Statement.FunDeclStm(fdecl) => collectFactsFDecl(fdecl)
     }
 
@@ -113,8 +121,8 @@ def collectFactsFDecl(fdecl: Ast.FunDecl): List[Fact] =
     let pfacts = params |> List.mapWithIndex((i, p) -> Fact.Formal(p, funname, i));
     Fact.Ret(Ast.exprToString(ret), funname) 
         :: Fact.FunDecl(funname) 
-        :: (List.flatMap(collectFactsStm, stms) 
-        ++ collectFactsExpr(ret)) 
+        :: (List.flatMap(collectFactsStm(ret), stms) 
+        ++ collectFactsExpr(ret, ret)) 
         ++ pfacts
 
 def collectFactsFragment(fragment: Ast.Fragment): List[Fact] =
