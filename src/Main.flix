@@ -41,8 +41,8 @@ def testing(n: Int32): Unit \ IO + Abort =
         case Ok(p)  => Anf.program(p)
         case Err(e) => Abort.abort(RichString.text(e))
     };
-    printFacts(collectFactsProgram(prg2));
-    println("____");
+    //printFacts(collectFactsProgram(prg2));
+    //println("____");
     println(solver(prg2))
 
 /// True if `path` exists (false on I/O error).

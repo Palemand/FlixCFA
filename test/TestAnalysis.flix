@@ -1,4 +1,7 @@
-use Ast.SurfaceExpr.{Let, Var, Call, Int, Bool, Binary, IfThenElse}
+use Ast.SurfaceExpr.{Let, Var, Call, Int, Bool, Binary, IfThenElse, OpCall, Run, Handler}
+use Ast.SurfaceOpDecl.SurfaceOpDecl
+use Ast.SurfaceOpImpl.SurfaceOpImpl
+use Ast.Cont.Cont
 use Ast.SurfaceFunDecl.SurfaceFunDecl
 use Ast.SurfaceProgram.SurfaceProgram
 use Ast.BinOp
@@ -40,3 +43,52 @@ def testPosFunLetInIfBranch(): Unit \ Assert =
     Assert.assertTrue(Vector.exists(q -> fst(q) == "inc%1" and snd(q) == "g%10", res));
     Assert.assertTrue(Vector.exists(q -> fst(q) == "inc%1" and snd(q) == "f%4", res));
     Assert.assertTrue(Vector.exists(q -> fst(q) == "dec%2" and snd(q) == "f%4", res))
+
+///
+/// A function-valued operation argument: the only value flow that is observable today,
+/// since constants (`Int(1)`, `x + 1`) are never value sources in this analysis.
+///
+///     eff MyEff { def inv(f: Unit -> Int32): Unit -> Int32 }
+///     def give(u: Unit): Int32 = 1
+///     def foo(): Unit -> Int32 =
+///         run { MyEff.inv(give) } with handler MyEff { def inv(f, k) = k(f) }   // resume
+///         run { MyEff.inv(give) } with handler MyEff { def inv(f, k) = f }      // abortive
+///
+def opInvocationProgram(resume: Bool): Ast.SurfaceProgram =
+    let ruleBody = if (resume) Call(Var("k"), Var("f") :: Nil) else Var("f");
+    SurfaceProgram(
+        Ast.SurfaceFrag.EffDecl("MyEff", SurfaceOpDecl("MyEff.inv", "f" :: Nil) :: Nil)
+            :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("give", "u" :: Nil, Int(1)))
+            :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("foo", Nil,
+                Run(OpCall("MyEff.inv", Cont("cont$2$15"), Var("give") :: Nil),
+                    Handler("MyEff",
+                        SurfaceOpImpl("MyEff.inv", "f" :: "k" :: Nil, ruleBody) :: Nil)))) :: Nil)
+
+// An operation invocation is not a call: the argument is handed to the rule, the
+// continuation is a value in `[[k]]`, and the do-site binder is fed by *resumption* only.
+// ANF names: give%0, foo%1, handler%3, rule%4, f%5, k%6, t%7 = k(f), thunk%8,
+//            t%9 = the do-site binder, t%10 = the run's result.
+@Test
+def testPosFunOpInvocationResume(): Unit \ Assert =
+    let res = solver(Anf.program(opInvocationProgram(true)));
+    // the invocation hands the argument to the rule
+    Assert.assertTrue(Vector.exists(q -> fst(q) == "give%0" and snd(q) == "f%5", res));
+    // the continuation is a possible callee of `k`, and the rule is a value of the operation
+    Assert.assertTrue(Vector.exists(q -> fst(q) == "cont$2$15" and snd(q) == "k%6", res));
+    Assert.assertTrue(Vector.exists(q -> fst(q) == "rule%4" and snd(q) == "MyEff.inv", res));
+    // resuming `k(f)` puts the resumed value in the do-site binder ...
+    Assert.assertTrue(Vector.exists(q -> fst(q) == "give%0" and snd(q) == "t%9", res));
+    // ... and the run's result is the value of the thunk
+    Assert.assertTrue(Vector.exists(q -> fst(q) == "give%0" and snd(q) == "t%10", res))
+
+// If the rule never calls the continuation there is no resumption, so the do-site binder
+// must stay empty -- in particular the rule's value must NOT be returned to the do-site,
+// only to the run. ANF names: thunk%7, t%8 = do-site binder, t%9 = the run's result.
+@Test
+def testPosFunOpInvocationAbortive(): Unit \ Assert =
+    let res = solver(Anf.program(opInvocationProgram(false)));
+    Assert.assertTrue(Vector.exists(q -> fst(q) == "give%0" and snd(q) == "f%5", res));
+    // abortive handler: the rule's value is the value of the run
+    Assert.assertTrue(Vector.exists(q -> fst(q) == "give%0" and snd(q) == "t%9", res));
+    // and the do-site never completes
+    Assert.assertFalse(Vector.exists(q -> fst(q) == "give%0" and snd(q) == "t%8", res))

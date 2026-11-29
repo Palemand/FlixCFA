@@ -98,6 +98,8 @@ mod Ast {
         match exp {
             case Expr.Var(s) => s
             case Expr.Lambda(FunDecl.FunDecl(label, _, _, _)) => label
+            // a handler value is called by the run desugaring: `let res = h(thunk)`
+            case Expr.Handler(label, _, _) => label
             case e => "${e}"
         }
 
