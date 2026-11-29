@@ -18,7 +18,7 @@ def solver(program: Ast.Program): Vector[(String, String)] =
         // Ret(r, f)         -- r is the return expression of function f
         // Handler(e)        -- e is the effect handled by the handler
         // OpDecl(o)         -- o is the operation declared
-        // OpImpl(h, o)      -- h is the handler of the implementation, o is the operation implemented
+        // OpImpl(h, o)      -- h is the effect of the implementation, o is the operation implemented
 
         // PosFun(x, y) means "x ∈ [[y]]" (y points to x), consistently in all rules.
 
@@ -31,10 +31,12 @@ def solver(program: Ast.Program): Vector[(String, String)] =
         PosFun(o, c) :- Call(c), Callee(c, g), PosFun(f, g), Ret(r, f), PosFun(o, r).
 
         PosFun(x, x) :- OpDecl(x).
-        PosFun("${h}.${x}", y) :- OpImpl(h, x), OpDecl(y).
+        PosFun("${h}.${x}", y) :- OpImpl(h, x, _), OpDecl(y).
 
         //continuation
-        
+        PosFun(cont, k) :- OpCall(op, cont), OpImpl(ef, op, k).
+
+        // cont \in [k] :- hvis der er et Opcall med cont labelen, til f, som er en en Opimpl og har en k
     };
     let facts = collectFactsProgram(program);
     let decls = List.foldLeft((acc, x) -> match x {case Fact.FunDecl(str) => str :: acc case _ => acc}, List.empty(), facts);
@@ -45,9 +47,10 @@ def solver(program: Ast.Program): Vector[(String, String)] =
     let actuals = List.foldLeft((acc, x) -> match x {case Fact.Actual(str, str2, i) => (str, str2, i) :: acc case _ => acc}, List.empty(), facts);
     let rets = List.foldLeft((acc, x) -> match x {case Fact.Ret(str, str2) => (str, str2) :: acc case _ => acc}, List.empty(), facts);
     let opdecls = List.foldLeft((acc, x) -> match x {case Fact.OpDecl(name) => (name) :: acc case _ => acc}, List.empty(), facts);
-    let opimpls = List.foldLeft((acc, x) -> match x {case Fact.OpImpl(effname, name) => (effname, name) :: acc case _ => acc}, List.empty(), facts);
-    let dfacts = inject decls, lets, calls, callees, formals, actuals, rets, opdecls, opimpls 
-        into FunDecl/1, Let/2, Call/1, Callee/2, Formal/3, Actual/3, Ret/2, OpDecl/1, OpImpl/2;
+    let opimpls = List.foldLeft((acc, x) -> match x {case Fact.OpImpl(effname, name, k) => (effname, name, k) :: acc case _ => acc}, List.empty(), facts);
+    let opcalls = List.foldLeft((acc, x) -> match x {case Fact.OpCall(opname, cont) => (opname, cont) :: acc case _ => acc}, List.empty(), facts);
+    let dfacts = inject decls, lets, calls, callees, formals, actuals, rets, opdecls, opimpls, opcalls
+        into FunDecl/1, Let/2, Call/1, Callee/2, Formal/3, Actual/3, Ret/2, OpDecl/1, OpImpl/3, OpCall/2;
     let x = query rules, dfacts select (x,y) from PosFun(x,y);
     x
 
@@ -61,8 +64,8 @@ enum Fact with Eq, Order, ToString {
     case Ret(String, String)
 
     case OpDecl(String)
-    case OpImpl(String, String)
-    
+    case OpImpl(String, String, String) //eff, op, "k"
+    case OpCall(String, String) //eff.op, contlabel 
 }
 
 /// Collects facts from inside an expression: nested lambdas contribute their
@@ -81,8 +84,12 @@ def collectFactsExpr(res: Ast.Expr, expr: Ast.Expr): List[Fact] =
     }
 
 def collectFactsOpImpl(effName: String, res: Ast.Expr, impl: Ast.OpImpl): List[Fact] = 
-    let Ast.OpImpl.OpImpl(_label, name, _params, stms, ret) = impl;
-    Fact.OpImpl(effName, name) :: collectFactsExpr(res, ret) ++ List.flatMap(collectFactsStm(res), stms)
+    let Ast.OpImpl.OpImpl(_label, name, params, stms, ret) = impl;
+    let k = List.last(params) |> Option.getWithDefault("undefined");
+    Fact.OpImpl(effName, name, k) 
+    :: Fact.Ret(Ast.exprToString(ret), name)  
+    //todo: add normal function stuffs
+    :: collectFactsExpr(res, ret) ++ List.flatMap(collectFactsStm(res), stms)
 
 def collectFactsStm(res: Ast.Expr, stm: Ast.Statement): List[Fact] =
     match stm {
@@ -101,6 +108,8 @@ def collectFactsStm(res: Ast.Expr, stm: Ast.Statement): List[Fact] =
             Fact.FunDecl(cont) // adding the "callable" continuation
             :: Fact.Formal("${cont}.p", cont, 0) //single (just like me frfr) formal param for continuation. 
             :: Fact.Ret(Ast.exprToString(res), cont) // adding the return of the continuation
+            //:: Fact.Let(opName, cont) // cont \in effect.operation
+            :: Fact.OpCall(opName, cont)
             :: Fact.Call(x)
             :: Fact.Callee(x, opName)
             :: List.mapWithIndex((i, a) -> Fact.Actual(x, Ast.exprToString(a), i), args)
