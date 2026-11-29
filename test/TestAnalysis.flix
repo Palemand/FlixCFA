@@ -94,3 +94,64 @@ def testPosFunOpInvocationAbortive(): Unit \ Assert =
     Assert.assertTrue(Vector.exists(q -> fst(q) == "give%0" and snd(q) == "t%9", res));
     // and the do-site never completes
     Assert.assertFalse(Vector.exists(q -> fst(q) == "give%0" and snd(q) == "t%8", res))
+
+// A run whose handled body never performs an operation: no rule contributes, so the run's
+// value can only come from the thunk. The rule is abortive with a constant tail, so nothing
+// else can feed the result.
+// def c(): Int32 = 1
+// def g(f) = f
+// def foo() = run { g(c) } with handler MyEff { def inc(x, k) = 0 }
+// ANF names: c%0, g%1, foo%2, f%3, handler%4, rule%5, x%6, k%7, thunk%8,
+//            t%9 = g(c), t%10 = the run's result.
+@Test
+def testPosFunRunCompletedWithoutOp(): Unit \ Assert =
+    let p = SurfaceProgram(
+        Ast.SurfaceFrag.EffDecl("MyEff", SurfaceOpDecl("MyEff.inc", "x" :: Nil) :: Nil)
+            :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("c", Nil, Int(1)))
+            :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("g", "f" :: Nil, Var("f")))
+            :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("foo", Nil,
+                Run(Call(Var("g"), Var("c") :: Nil),
+                    Handler("MyEff",
+                        SurfaceOpImpl("MyEff.inc", "x" :: "k" :: Nil, Int(0)) :: Nil)))) :: Nil);
+    let res = solver(Anf.program(p));
+    Assert.assertTrue(Vector.exists(q -> fst(q) == "c%0" and snd(q) == "t%10", res))
+
+// A handler bound to a let and applied through the binder: the callee of the run call is a
+// variable, so the run result must not depend on the handler being syntactically a value.
+// def c(): Int32 = 1
+// def foo() = let h = handler MyEff { def inc(x, k) = 0 }; h(() -> c)
+// ANF names: c%0, foo%1, handler%2, rule%3, x%4, k%5, h%6, t%7 = the run's result, th = thunk.
+@Test
+def testPosFunHandlerBoundByLet(): Unit \ Assert =
+    let p = SurfaceProgram(
+        Ast.SurfaceFrag.EffDecl("MyEff", SurfaceOpDecl("MyEff.inc", "x" :: Nil) :: Nil)
+            :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("c", Nil, Int(1)))
+            :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("foo", Nil,
+                Let("h", Handler("MyEff", SurfaceOpImpl("MyEff.inc", "x" :: "k" :: Nil, Int(0)) :: Nil),
+                    Call(Var("h"), Ast.SurfaceExpr.Lambda(SurfaceFunDecl("th", Nil, Var("c"))) :: Nil)))) :: Nil);
+    let res = solver(Anf.program(p));
+    Assert.assertTrue(Vector.exists(q -> fst(q) == "c%0" and snd(q) == "t%7", res))
+
+// A do-site inside a handler rule body: resuming it yields the *rule's* tail (`y%7`), not the
+// tail of the enclosing function, which is the run's result (`t%14`).
+// def c(): Int32 = 1
+// def foo() = run { MyEff.inc(c) } with handler MyEff {
+//     def inc(f, k) = let y = MyEff.dec(f); y
+//     def dec(f, k) = k(f)
+// }
+@Test
+def testRuleBodyContinuationReturnsRuleTail(): Unit \ Assert =
+    let p = SurfaceProgram(
+        Ast.SurfaceFrag.EffDecl("MyEff",
+            SurfaceOpDecl("MyEff.inc", "f" :: Nil) :: SurfaceOpDecl("MyEff.dec", "f" :: Nil) :: Nil)
+            :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("c", Nil, Int(1)))
+            :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("foo", Nil,
+                Run(OpCall("MyEff.inc", Cont("cont$1$1"), Var("c") :: Nil),
+                    Handler("MyEff",
+                        SurfaceOpImpl("MyEff.inc", "f" :: "k" :: Nil,
+                            Let("y", OpCall("MyEff.dec", Cont("cont$2$2"), Var("f") :: Nil), Var("y")))
+                        :: SurfaceOpImpl("MyEff.dec", "f" :: "k" :: Nil,
+                            Call(Var("k"), Var("f") :: Nil)) :: Nil)))) :: Nil);
+    let facts = collectFactsProgram(Anf.program(p));
+    Assert.assertTrue(List.exists(x -> x == Fact.Ret("y%7", "cont$2$2"), facts));
+    Assert.assertFalse(List.exists(x -> x == Fact.Ret("t%14", "cont$2$2"), facts))
