@@ -32,6 +32,9 @@ def solver(program: Ast.Program): Vector[(String, String)] =
 
         PosFun(x, x) :- OpDecl(x).
         PosFun("${h}.${x}", y) :- OpImpl(h, x), OpDecl(y).
+
+        //continuation
+        
     };
     let facts = collectFactsProgram(program);
     let decls = List.foldLeft((acc, x) -> match x {case Fact.FunDecl(str) => str :: acc case _ => acc}, List.empty(), facts);
@@ -59,6 +62,7 @@ enum Fact with Eq, Order, ToString {
 
     case OpDecl(String)
     case OpImpl(String, String)
+    case OpCall(String)
 }
 
 /// Collects facts from inside an expression: nested lambdas contribute their
@@ -72,7 +76,7 @@ def collectFactsExpr(expr: Ast.Expr): List[Fact] =
         case Binary(e1, _, e2)   => collectFactsExpr(e1) ++ collectFactsExpr(e2)
         case Call(f, args)       => collectFactsExpr(f) ++ List.flatMap(collectFactsExpr, args)
         case IfThenElse(c, a, b) => collectFactsExpr(c) ++ collectFactsExpr(a) ++ collectFactsExpr(b)
-        case Ast.Expr.OpCall(_, eprs) => List.flatMap(collectFactsExpr, eprs) 
+        case Ast.Expr.OpCall(op, eprs) => Fact.OpCall(op) :: List.flatMap(collectFactsExpr, eprs)
         case Ast.Expr.Handler(hName, _effName, opimpls) =>  List.flatMap(collectFactsOpImpl(hName), opimpls)
         case _                    => Nil
     }

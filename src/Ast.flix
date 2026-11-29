@@ -15,7 +15,9 @@ mod Ast {
 
     pub enum SurfaceOpDecl(String, List[String]) with Eq, Order, ToString
 
-    pub enum SurfaceOpImpl(String, List[String], SurfaceExpr) with Eq, Order, ToString
+    pub enum SurfaceCont(String, String) with Eq, Order, ToString //string(string), where first string is what we name continuation and second is the "name" of its param
+
+    pub enum SurfaceOpImpl(String, SurfaceCont, List[String], SurfaceExpr) with Eq, Order, ToString
 
     /// A surface function: name/label, params, body. Top-level defs use their
     /// name, lambdas a loc-derived label `lam$<line>$<col>`.
@@ -68,7 +70,9 @@ mod Ast {
 
     pub enum Let (String, Expr) with Eq, Order, ToString
 
-    pub enum OpImpl(String, List[String], List[Statement], Expr) with Eq, Order, ToString
+    pub enum Cont(String, String) with Eq, Order, ToString //string(string), where first string is what we name continuation and second is the "name" of its param
+
+    pub enum OpImpl(String, Cont, List[String], List[Statement], Expr) with Eq, Order, ToString
 
     pub enum Expr with Eq, Order, ToString {
         // Effects
