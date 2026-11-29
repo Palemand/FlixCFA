@@ -1,5 +1,6 @@
 use Ast.SurfaceExpr.{Let, LocalDef, Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse,
                      OpCall, Run, Handler}
+use Ast.Cont.Cont
 use Ast.SurfaceOpDecl.SurfaceOpDecl
 use Ast.SurfaceOpImpl.SurfaceOpImpl
 use Ast.{BinOp, UnOp}
@@ -208,7 +209,7 @@ def testDeserializeEffects(): Unit \ Assert =
                                 Call(Var("k$36945"), Binary(Var("x$36943"), BinOp.Add, Int(1)) :: Nil)) :: Nil))))
                 :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("g", Nil,
                     Let("o$36968", Var("E.op"),
-                        Call(Var("o$36968"), OpCall("E.op", Int(1) :: Nil) :: Nil))))
+                        Call(Var("o$36968"), OpCall("E.op", Cont("cont$14$7"), Int(1) :: Nil) :: Nil))))
                 :: Nil);
             Assert.assertEq({expected = expected}, p);
             Assert.assertTrue(Anf.isAnf(Anf.program(p)))
@@ -230,7 +231,7 @@ def testDeserializeOpValueUserLambda(): Unit \ Assert =
                 :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("u", Nil,
                     Let("o$50020",
                         Lambda(SurfaceFunDecl("lam$6$13", "x$50022" :: Nil,
-                            OpCall("E.op", Var("x$50022") :: Nil))),
+                            OpCall("E.op", Cont("cont$6$18"), Var("x$50022") :: Nil))),
                         Call(Var("o$50020"), Int(1) :: Nil))))
                 :: Nil);
             Assert.assertEq({expected = expected}, p);

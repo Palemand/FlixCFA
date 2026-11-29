@@ -21,6 +21,12 @@
 /// expression position (e.g. inside an if-branch). Flattening into statement lists
 /// is done afterwards by `Anf.program`.
 ///
+/// Continuations: a handler rule keeps its continuation `k` as its last parameter (that
+/// is all the dump says about it), and every operation call gets a continuation label
+/// `cont$<line>$<col>` minted from its own source position -- the same convention as the
+/// lambda labels above. Both are minted here, because a source position is only known at
+/// this point, and both are unique per node without a counter.
+///
 /// Supported subset: Cst, Var, Lambda, ApplyClo, ApplyDef, ApplyLocalDef, ApplySig
 /// (operators), Unary/Binary (bool ops), IfThenElse, Ascribe, Let, LocalDef, Stm,
 /// Discard, ApplyOp (effect operation call), Handler, RunWith. Handler rules keep the
@@ -37,11 +43,12 @@ mod Deserialize {
     use Util.Json.Json.{JArray, JObject, JString, JBool, JNumber}
     use Result.{Ok, Err}
     use Option.{Some, None}
-    use Ast.{SurfaceProgram, SurfaceFrag, SurfaceFunDecl, SurfaceOpDecl, SurfaceOpImpl, SurfaceExpr, UnOp, BinOp}
+    use Ast.{SurfaceProgram, SurfaceFrag, SurfaceFunDecl, SurfaceOpDecl, SurfaceOpImpl, SurfaceExpr, UnOp, BinOp, Cont}
     use Ast.SurfaceProgram.SurfaceProgram
     use Ast.SurfaceFunDecl.SurfaceFunDecl
     use Ast.SurfaceOpDecl.SurfaceOpDecl
     use Ast.SurfaceOpImpl.SurfaceOpImpl
+    use Ast.Cont.Cont
     use Ast.SurfaceExpr.{Let, LocalDef, Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse,
                          OpCall, Run, Handler}
 
@@ -311,17 +318,37 @@ mod Deserialize {
 
     /// Mints a lambda label `lam$<line>$<col>` from the node's `loc.start` coordinates.
     def lamIdFromLoc(j: Json): Result[String, String] =
+        match locStart(j) {
+            case Err(e)     => Err(e)
+            case Ok((l, c)) => Ok("lam$" + Int32.toString(l) + "$" + Int32.toString(c))
+        }
+
+    /// Mints the continuation label of a do-site, `cont$<line>$<col>`, from the
+    /// `ApplyOp` node's `loc.start` -- the same convention as `lamIdFromLoc`.
+    def contIdFromLoc(j: Json): Result[String, Cont] =
+        match locStart(j) {
+            case Err(e)     => Err(e)
+            case Ok((l, c)) => Ok(Cont("cont$" + Int32.toString(l) + "$" + Int32.toString(c)))
+        }
+
+    ///
+    /// The node's `loc.start` as `(line, col)`.
+    ///
+    /// Source positions are what the label minting above is keyed on (`lam$<line>$<col>`
+    /// for lambdas, `cont$<line>$<col>` for the continuation of a do-site). A position is
+    /// unique per node, so the labels are unique without a counter.
+    ///
+    def locStart(j: Json): Result[String, (Int32, Int32)] =
         match fieldAs(j, "loc", l -> arrField(l, "start")) {
             case Err(e) => Err(e)
             case Ok(v) =>
                 match Vector.toList(v) {
                     case JNumber(line) :: JNumber(col) :: Nil =>
                         match (BigDecimal.tryToInt32(line), BigDecimal.tryToInt32(col)) {
-                            case (Some(l), Some(c)) =>
-                                Ok("lam$" + Int32.toString(l) + "$" + Int32.toString(c))
-                            case _ => errAt(j, "lambda loc coordinates are not integers")
+                            case (Some(l), Some(c)) => Ok((l, c))
+                            case _ => errAt(j, "loc coordinates are not integers")
                         }
-                    case _ => errAt(j, "lambda loc.start is not a [line, col] pair")
+                    case _ => errAt(j, "loc.start is not a [line, col] pair")
                 }
         }
 
@@ -428,11 +455,13 @@ mod Deserialize {
             case _ => false
         }
 
-    /// `E.op(args)`: effect operation call; target is the qualified op name.
+    /// `E.op(args)`: effect operation call; target is the qualified op name, plus the
+    /// label of the do-site's continuation (`cont$<line>$<col>`, from the node's position).
     def applyOpFromJson(j: Json): Result[String, SurfaceExpr] =
-        match r2(strField(j, "target"), arrField(j, "args")) {
+        match r3(strField(j, "target"), contIdFromLoc(j), arrField(j, "args")) {
             case Err(e) => Err(e)
-            case Ok((target, args)) => mapR(argsE -> OpCall(target, argsE), mapM(exprFromJson, Vector.toList(args)))
+            case Ok((target, (cont, args))) =>
+                mapR(argsE -> OpCall(target, cont, argsE), mapM(exprFromJson, Vector.toList(args)))
         }
 
     /// `handler E { def op(ps, k) = body ... }`; the continuation `k` stays the last param.

@@ -76,13 +76,13 @@ def collectFactsExpr(expr: Ast.Expr): List[Fact] =
         case Binary(e1, _, e2)   => collectFactsExpr(e1) ++ collectFactsExpr(e2)
         case Call(f, args)       => collectFactsExpr(f) ++ List.flatMap(collectFactsExpr, args)
         case IfThenElse(c, a, b) => collectFactsExpr(c) ++ collectFactsExpr(a) ++ collectFactsExpr(b)
-        case Ast.Expr.OpCall(op, eprs) => Fact.OpCall(op) :: List.flatMap(collectFactsExpr, eprs)
+        case Ast.Expr.OpCall(op, _cont, eprs) => Fact.OpCall(op) :: List.flatMap(collectFactsExpr, eprs)
         case Ast.Expr.Handler(hName, _effName, opimpls) =>  List.flatMap(collectFactsOpImpl(hName), opimpls)
         case _                    => Nil
     }
 
 def collectFactsOpImpl(effName: String, impl: Ast.OpImpl): List[Fact] = 
-    let Ast.OpImpl.OpImpl(name, _params, stms, ret) = impl;
+    let Ast.OpImpl.OpImpl(_label, name, _params, stms, ret) = impl;
     Fact.OpImpl(effName, name) :: collectFactsExpr(ret) ++ List.flatMap(collectFactsStm, stms)
 
 def collectFactsStm(stm: Ast.Statement): List[Fact] =

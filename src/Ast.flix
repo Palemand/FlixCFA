@@ -15,16 +15,17 @@ mod Ast {
 
     pub enum SurfaceOpDecl(String, List[String]) with Eq, Order, ToString
 
-    pub enum SurfaceCont(String, String) with Eq, Order, ToString //string(string), where first string is what we name continuation and second is the "name" of its param
-
-    pub enum SurfaceOpImpl(String, SurfaceCont, List[String], SurfaceExpr) with Eq, Order, ToString
+    pub enum Cont(String) with Eq, Order, ToString
+    /// A handler rule: op name, params (`k`, the continuation, last), body.
+    pub enum SurfaceOpImpl(String, List[String], SurfaceExpr) with Eq, Order, ToString
 
     /// A surface function: name/label, params, body. Top-level defs use their
     /// name, lambdas a loc-derived label `lam$<line>$<col>`.
 
     pub enum SurfaceExpr with Eq, Order, ToString {
         // Effects
-        case OpCall(String, List[SurfaceExpr])
+        /// `E.op(args)`: op name, the do-site's continuation label, args.
+        case OpCall(String, Cont, List[SurfaceExpr])
         case Run(SurfaceExpr, SurfaceExpr) // run { expr } with expr
         case Handler(String, List[SurfaceOpImpl])
 
@@ -70,14 +71,14 @@ mod Ast {
 
     pub enum Let (String, Expr) with Eq, Order, ToString
 
-    pub enum Cont(String, String) with Eq, Order, ToString //string(string), where first string is what we name continuation and second is the "name" of its param
-
-    pub enum OpImpl(String, Cont, List[String], List[Statement], Expr) with Eq, Order, ToString
+    /// A handler rule as a callable: label (`rule%n`), op name, params (`k`, the
+    /// continuation, last), statements, tail.
+    pub enum OpImpl(String, String, List[String], List[Statement], Expr) with Eq, Order, ToString
 
     pub enum Expr with Eq, Order, ToString {
         // Effects
         case Handler (String, String, List[OpImpl])
-        case OpCall(String, List[Expr])
+        case OpCall(String, Cont, List[Expr])
 
         //values
         case Int (Int32)

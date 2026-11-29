@@ -1,4 +1,5 @@
 use Ast.Expr.{Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse, OpCall, Handler}
+use Ast.Cont.Cont
 use Ast.OpImpl.OpImpl
 use Ast.EffDecl.EffDecl
 use Ast.OpDecl.OpDecl
@@ -169,18 +170,19 @@ def testAnfLocalDefRec(): Unit \ Assert =
     Assert.assertTrue(Anf.isAnf(actual))
 
 // def m(x) = E.op(x + 1)
-// ANF: def m%0(x%1) = let t%2 = x%1 + 1; let t%3 = E.op(t%2); t%3
-// (an op call is a compound bound to a temporary; the op name is not renamed)
+// ANF: def m%0(x%1) = let t%2 = x%1 + 1; let t%3 = E.op(t%2)[cont$3$13]; t%3
+// (an op call is a compound bound to a temporary; the op name is not renamed, and the
+// continuation label is minted from the do-site's source position, like `lam$`)
 @Test
 def testAnfOpCall(): Unit \ Assert =
     let input = SurfaceProgram(
         Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("m", "x" :: Nil,
-            SurfaceExpr.OpCall("E.op",
+            SurfaceExpr.OpCall("E.op", Cont("cont$3$13"),
                 SurfaceExpr.Binary(SurfaceExpr.Var("x"), BinOp.Add, SurfaceExpr.Int(1)) :: Nil))) :: Nil);
     let expected = Program(
         Ast.Fragment.FunDecl(FunDecl("m%0", "x%1" :: Nil,
             LetStm(Let("t%2", Binary(Var("x%1"), BinOp.Add, Int(1))))
-                :: LetStm(Let("t%3", OpCall("E.op", Var("t%2") :: Nil)))
+                :: LetStm(Let("t%3", OpCall("E.op", Cont("cont$3$13"), Var("t%2") :: Nil)))
                 :: Nil,
             Var("t%3"))) :: Nil);
     let actual = Anf.program(input);
@@ -191,10 +193,11 @@ def testAnfOpCall(): Unit \ Assert =
 // ANF: the run block becomes a call of the (atomic) handler on a fresh thunk;
 // the body's statements stay inside the thunk:
 //   def h%0(f%1) =
-//       let t%8 = (handler%2 E { def E.op(x%3, k%4) = let t%5 = k%4(x%3); t%5 })(thunk%6);
-//       t%8
-//   where thunk%6 = () -> let t%7 = f%1(1); t%7
-// (the handler name is minted before its rules)
+//       let t%9 = (handler%2 E { def E.op(x%4, k%5) = let t%6 = k%5(x%4); t%6 })(thunk%7);
+//       t%9
+//   where thunk%7 = () -> let t%8 = f%1(1); t%8
+// (the handler name is minted before its rules; each rule gets a `rule%n` label before
+// its params, so the continuation `k` stays the last param)
 @Test
 def testAnfRun(): Unit \ Assert =
     let input = SurfaceProgram(
@@ -205,16 +208,43 @@ def testAnfRun(): Unit \ Assert =
                     SurfaceOpImpl("E.op", "x" :: "k" :: Nil,
                         SurfaceExpr.Call(SurfaceExpr.Var("k"), SurfaceExpr.Var("x") :: Nil)) :: Nil)))) :: Nil);
     let hnd = Handler("handler%2", "E",
-        OpImpl("E.op", "x%3" :: "k%4" :: Nil,
-            LetStm(Let("t%5", Call(Var("k%4"), Var("x%3") :: Nil))) :: Nil,
-            Var("t%5")) :: Nil);
-    let thunk = Lambda(FunDecl("thunk%6", Nil,
-        LetStm(Let("t%7", Call(Var("f%1"), Int(1) :: Nil))) :: Nil,
-        Var("t%7")));
+        OpImpl("rule%3", "E.op", "x%4" :: "k%5" :: Nil,
+            LetStm(Let("t%6", Call(Var("k%5"), Var("x%4") :: Nil))) :: Nil,
+            Var("t%6")) :: Nil);
+    let thunk = Lambda(FunDecl("thunk%7", Nil,
+        LetStm(Let("t%8", Call(Var("f%1"), Int(1) :: Nil))) :: Nil,
+        Var("t%8")));
     let expected = Program(
         Ast.Fragment.FunDecl(FunDecl("h%0", "f%1" :: Nil,
-            LetStm(Let("t%8", Call(hnd, thunk :: Nil))) :: Nil,
-            Var("t%8"))) :: Nil);
+            LetStm(Let("t%9", Call(hnd, thunk :: Nil))) :: Nil,
+            Var("t%9"))) :: Nil);
+    let actual = Anf.program(input);
+    Assert.assertEq({expected = expected}, actual);
+    Assert.assertTrue(Anf.isAnf(actual))
+
+// def m(x) = run { E.op(x) } with handler E { def op(x, k) = k(x) }
+// The handled do-site inside the thunk keeps its own continuation label `cont$2$15`
+// (minted from its source position); nothing else about the run desugaring changes.
+@Test
+def testAnfOpCallInRun(): Unit \ Assert =
+    let input = SurfaceProgram(
+        Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("m", "x" :: Nil,
+            SurfaceExpr.Run(
+                SurfaceExpr.OpCall("E.op", Cont("cont$2$15"), SurfaceExpr.Var("x") :: Nil),
+                SurfaceExpr.Handler("E",
+                    SurfaceOpImpl("E.op", "x" :: "k" :: Nil,
+                        SurfaceExpr.Call(SurfaceExpr.Var("k"), SurfaceExpr.Var("x") :: Nil)) :: Nil)))) :: Nil);
+    let hnd = Handler("handler%2", "E",
+        OpImpl("rule%3", "E.op", "x%4" :: "k%5" :: Nil,
+            LetStm(Let("t%6", Call(Var("k%5"), Var("x%4") :: Nil))) :: Nil,
+            Var("t%6")) :: Nil);
+    let thunk = Lambda(FunDecl("thunk%7", Nil,
+        LetStm(Let("t%8", OpCall("E.op", Cont("cont$2$15"), Var("x%1") :: Nil))) :: Nil,
+        Var("t%8")));
+    let expected = Program(
+        Ast.Fragment.FunDecl(FunDecl("m%0", "x%1" :: Nil,
+            LetStm(Let("t%9", Call(hnd, thunk :: Nil))) :: Nil,
+            Var("t%9"))) :: Nil);
     let actual = Anf.program(input);
     Assert.assertEq({expected = expected}, actual);
     Assert.assertTrue(Anf.isAnf(actual))

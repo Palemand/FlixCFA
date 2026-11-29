@@ -4,8 +4,8 @@
 /// `program` transforms a program so that:
 ///   1. every binder (def name, parameter, let, local def) has a globally unique name
 ///      (alpha-renaming: binders become `<orig>%<n>`, temporaries `t%<n>`);
-///      lambda labels (`lam$<line>$<col>`) are already unique and are kept as-is --
-///      they are not binders, so they are never freshened nor added to the env;
+///      label names (`lam$<line>$<col>`, `cont$<line>$<col>`) are already unique and are
+///      kept as-is -- they are not binders, so they are never freshened nor added to the env;
 ///   2. every `FunDecl` body is a list of statements followed by an atomic tail
 ///      (atomic = Int | Bool | Var | Unit | Lambda | Handler);
 ///   3. every let rhs is simple: atomic, or Unary/Binary/Call/IfThenElse/OpCall
@@ -15,10 +15,16 @@
 ///   - `EffDecl`s are passed through unchanged. Op names (`E.op`) are global symbols
 ///     matched by name between `OpCall` and `OpImpl`, so like lambda labels they are
 ///     never renamed.
-///   - `OpCall` is a compound (bound to a temporary like `Call`).
+///   - `OpCall` is a compound (bound to a temporary like `Call`), and it is the only
+///     place where a continuation is named: `cont$<line>$<col>`, minted by `Deserialize`
+///     from the call's source position exactly like `lam$<line>$<col>`. The label comes
+///     through unchanged -- it is unique already and is not a binder -- and names a
+///     *value*, not a body: resuming a continuation is the analysis' job, not a rewriting
+///     step. A do-site outside any `run` is labelled too; nothing resumes it.
 ///   - `Handler` is a value (atomic, like `Lambda`) named with a fresh `handler%n`
-///     (the surface handler is anonymous); each rule is normalized like a
-///     function, its params (incl. the continuation `k`, the last one) are freshened.
+///     (the surface handler is anonymous); each rule becomes a callable with its own
+///     `rule%n` label (a counter name, like `handler%n`) and is normalized like a
+///     function: its params (incl. the continuation `k`, the last one) are freshened.
 ///   - `run { e } with h` is sugar for thunking and has no flat counterpart: it becomes
 ///     `let t = h'(thunk%n)` where `thunk%n` is a fresh-labelled nullary `Lambda` whose
 ///     body is the ANF of `e` (the body's statements stay inside the thunk).
@@ -49,6 +55,7 @@ pub mod Anf {
     use Ast.SurfaceOpDecl.SurfaceOpDecl
     use Ast.SurfaceOpImpl.SurfaceOpImpl
     use Ast.Expr.{Int, Bool, Var, Unit, Lambda, Unary, Binary, Call, IfThenElse, OpCall, Handler}
+    use Ast.Cont.Cont
     use Ast.Statement.{LetStm, FunDeclStm}
 
     /// A normalization state: fresh-name counter and renaming environment.
@@ -189,10 +196,12 @@ pub mod Anf {
                 let (sa, ta, st2) = anfExprs(st1, args);
                 let (v, st3) = nextFresh(st2, "t");
                 (sf ++ sa ++ (LetStm(Let(v, Call(tf, ta))) :: Nil), Var(v), st3)
-            case SurfaceExpr.OpCall(op, args) =>
+            case SurfaceExpr.OpCall(op, cont, args) =>
+                // the continuation label is loc-derived and already unique (like `lam$`),
+                // so it is carried through as-is and costs no counter slot
                 let (sa, ta, st1) = anfExprs(st, args);
                 let (v, st2) = nextFresh(st1, "t");
-                (sa ++ (LetStm(Let(v, OpCall(op, ta))) :: Nil), Var(v), st2)
+                (sa ++ (LetStm(Let(v, OpCall(op, cont, ta))) :: Nil), Var(v), st2)
             case SurfaceExpr.Handler(effName, impls) =>
                 // a handler is a value; it gets a fresh name `handler%n` (minted before
                 // its rules), and each rule is normalized like a function
@@ -216,15 +225,16 @@ pub mod Anf {
                 (sc ++ sa ++ sb ++ (LetStm(Let(v, IfThenElse(tc, ta, tb))) :: Nil), Var(v), st4)
         }
 
-    /// Normalizes handler rules; each rule's params (incl. the continuation) are fresh
-    /// and scoped to that rule.
+    /// Normalizes handler rules; each rule gets a fresh `rule%n` label (before its params)
+    /// and its params (incl. the continuation, last) are fresh and scoped to that rule.
     def anfOpImpls(st: St, impls: List[SurfaceOpImpl]): (List[OpImpl], St) =
         match impls {
             case Nil => (Nil, st)
             case SurfaceOpImpl(op, params, body) :: rest =>
-                let (params1, stmts1, tail1, st1) = anfFun(st, params, body);
+                let (label, stL) = nextFresh(st, "rule");
+                let (params1, stmts1, tail1, st1) = anfFun(stL, params, body);
                 let (rest1, st2) = anfOpImpls(restoreEnv(st1, st), rest);
-                (OpImpl(op, params1, stmts1, tail1) :: rest1, st2)
+                (OpImpl(label, op, params1, stmts1, tail1) :: rest1, st2)
         }
 
     /// Normalizes a list of expressions; every returned tail is atomic.
@@ -262,7 +272,7 @@ pub mod Anf {
             case Binary(e1, _, e2)   => isAtomic(e1) and isAtomic(e2)
             case Call(f, args)       => isAtomic(f) and List.forAll(isAtomic, args)
             case IfThenElse(c, a, b) => isAtomic(c) and isAtomic(a) and isAtomic(b)
-            case OpCall(_, args)     => List.forAll(isAtomic, args)
+            case OpCall(_, _, args)  => List.forAll(isAtomic, args)
             case _                    => false
         }
 
@@ -304,7 +314,7 @@ pub mod Anf {
         match e {
             case Lambda(fd)          => funDeclAnfOk(fd)
             case Handler(_, _, impls) => List.forAll(opImplAnfOk, impls)
-            case OpCall(_, args)     => List.forAll(x -> isAtomic(x) and exprAnfOk(x), args)
+            case OpCall(_, _, args)  => List.forAll(x -> isAtomic(x) and exprAnfOk(x), args)
             case Unary(_, e1)        => isAtomic(e1) and exprAnfOk(e1)
             case Binary(e1, _, e2)   => isAtomic(e1) and exprAnfOk(e1) and isAtomic(e2) and exprAnfOk(e2)
             case Call(f, args)       => isAtomic(f) and exprAnfOk(f)
@@ -326,7 +336,7 @@ pub mod Anf {
 
     /// A handler rule must have an ANF body, like a function.
     def opImplAnfOk(i: OpImpl): Bool =
-        let OpImpl(_, _, stmts, tail) = i;
+        let OpImpl(_, _, _, stmts, tail) = i;
         List.forAll(stmtAnfOk, stmts) and tailAnfOk(tail)
 
     def funDeclAnfOk(fd: FunDecl): Bool =
