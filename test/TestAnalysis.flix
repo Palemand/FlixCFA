@@ -66,8 +66,10 @@ def opInvocationProgram(resume: Bool): Ast.SurfaceProgram =
 
 // An operation invocation is not a call: the argument is handed to the rule, the
 // continuation is a value in `[[k]]`, and the do-site binder is fed by *resumption* only.
-// ANF names: give%0, foo%1, handler%3, rule%4, f%5, k%6, t%7 = k(f), thunk%8,
+// ANF names: give%0, foo%1, handler%3, f%5, k%6, t%7 = k(f), thunk%8,
 //            t%9 = the do-site binder, t%10 = the run's result.
+// The rule is named `handler%3.MyEff.inv` (handler + qualified operation); the `rule%n`
+// label that Anf also mints is not used.
 @Test
 def testPosFunOpInvocationResume(): Unit \ Assert =
     let res = solver(Anf.program(opInvocationProgram(true)));
@@ -75,7 +77,7 @@ def testPosFunOpInvocationResume(): Unit \ Assert =
     Assert.assertTrue(Vector.exists(q -> fst(q) == "give%0" and snd(q) == "f%5", res));
     // the continuation is a possible callee of `k`, and the rule is a value of the operation
     Assert.assertTrue(Vector.exists(q -> fst(q) == "cont$2$15" and snd(q) == "k%6", res));
-    Assert.assertTrue(Vector.exists(q -> fst(q) == "rule%4" and snd(q) == "MyEff.inv", res));
+    Assert.assertTrue(Vector.exists(q -> fst(q) == "handler%3.MyEff.inv" and snd(q) == "MyEff.inv", res));
     // resuming `k(f)` puts the resumed value in the do-site binder ...
     Assert.assertTrue(Vector.exists(q -> fst(q) == "give%0" and snd(q) == "t%9", res));
     // ... and the run's result is the value of the thunk

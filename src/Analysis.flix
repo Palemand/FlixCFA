@@ -97,14 +97,18 @@ def collectFactsExpr(res: Ast.Expr, expr: Ast.Expr): List[Fact] =
         case _                    => Nil
     }
 
-/// A handler rule: a callable of its own (`rule%n`), whose parameters receive the
-/// invocation's arguments and whose value is the value of the `run` that installed it.
+/// A handler rule, named after the handler that declares it plus the operation it
+/// implements (`handler%3.MyEff.inc`): the operation name is qualified, so the label
+/// carries handler, effect and operation at once. Its parameters receive the invocation's
+/// arguments and its value is the value of the `run` that installed the handler.
+/// The `label` that `Anf` mints (`rule%n`) is deliberately unused for now.
 def collectFactsOpImpl(handlerLabel: String, res: Ast.Expr, impl: Ast.OpImpl): List[Fact] = 
-    let Ast.OpImpl.OpImpl(label, name, params, stms, ret) = impl;
+    let Ast.OpImpl.OpImpl(_label, name, params, stms, ret) = impl;
+    let rule = handlerLabel + "." + name;
     let k = List.last(params) |> Option.getWithDefault("");
-    let pfacts = params |> List.mapWithIndex((i, p) -> Fact.Formal(p, label, i));
-    Fact.RuleOp(label, name)
-    :: Fact.FunDecl(label)
+    let pfacts = params |> List.mapWithIndex((i, p) -> Fact.Formal(p, rule, i));
+    Fact.RuleOp(rule, name)
+    :: Fact.FunDecl(rule)
     :: Fact.OpImpl(handlerLabel, name, k)
     // the abortive case: if the rule does not resume, its value IS the value of the run
     :: Fact.Ret(Ast.exprToString(ret), handlerLabel)
