@@ -42,11 +42,12 @@ def solver(program: Ast.Program): Vector[(String, String)] =
         //continuation: the continuation of a do-site may be the resumption parameter of
         //any rule of the same operation (pooled: no context)
         PosFun(ct, k) :- OpInvoke(c, op, ct), OpImpl(h, op, k).
+        //   ct \subseteq k
 
         //a handler applies its thunk argument: the run's value is the thunk's value, which
         //the thunk's own Ret fact already describes. No syntactic shape is required, so a
         //handler bound to a let and applied through a variable works too.
-        PosFun(o, c) :- Call(c), Callee(c, g), PosFun(h, g), OpImpl(h, op, k), Actual(c, lam, 0), Ret(r, lam), PosFun(o, r).
+        PosFun(o, c) :- Call(c), Callee(c, g), PosFun(h, g), OpImpl(h, _, _), Actual(c, lam, 0), Ret(r, lam), PosFun(o, r).
     };
     let facts = collectFactsProgram(program);
     let decls = List.foldLeft((acc, x) -> match x {case Fact.FunDecl(str) => str :: acc case _ => acc}, List.empty(), facts);
