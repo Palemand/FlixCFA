@@ -155,3 +155,11 @@ def testRuleBodyContinuationReturnsRuleTail(): Unit \ Assert =
     let facts = collectFactsProgram(Anf.program(p));
     Assert.assertTrue(List.exists(x -> x == Fact.Ret("y%7", "cont$2$2"), facts));
     Assert.assertFalse(List.exists(x -> x == Fact.Ret("t%14", "cont$2$2"), facts))
+
+// The do-site sits in a callee of the handled computation (`get`). Resuming runs the rest
+// of `get` *and* the rest of the thunk, so the resumption's value is the run's value
+// `give` -- not only `get`'s own tail. (deepResumeProgram is defined in TestHmcfa.flix.)
+@Test
+def testPosFunResumeReturnsRunValue(): Unit \ Assert =
+    let res = solver(Anf.program(deepResumeProgram()));
+    Assert.assertTrue(pt(res, "give%2", "r"))

@@ -48,6 +48,13 @@ def solver(program: Ast.Program): Vector[(String, String)] =
         //the thunk's own Ret fact already describes. No syntactic shape is required, so a
         //handler bound to a let and applied through a variable works too.
         PosFun(o, c) :- Call(c), Callee(c, g), PosFun(h, g), OpImpl(h, _, _), Actual(c, lam, 0), Ret(r, lam), PosFun(o, r).
+
+        //a run site of handler h: a call whose callee may be h
+        RunOf(r, h) :- Call(r), Callee(r, g), PosFun(h, g), OpImpl(h, _, _).
+        //resuming a continuation runs the rest of the whole delimited computation (not only
+        //the body the do-site sits in) and is handled again by the deep handler: its value
+        //is the value of a run of a handler that may have captured the continuation
+        PosFun(o, c) :- Call(c), Callee(c, g), PosFun(ct, g), OpInvoke(_, op, ct), OpImpl(h, op, _), RunOf(r, h), PosFun(o, r).
     };
     let facts = collectFactsProgram(program);
     let decls = List.foldLeft((acc, x) -> match x {case Fact.FunDecl(str) => str :: acc case _ => acc}, List.empty(), facts);

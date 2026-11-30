@@ -63,7 +63,9 @@ Every relation is memoized on its input configuration (`Config`: `CBody`, `CCont
 - The projection is a subset of the 0-CFA result on the test programs
   (`testHmcfaSubsetOfZeroCfa`). For example, in the multi-shot `example23` H(1,1) keeps `f1 = {inc}` and
   `f2 = {dec}` apart.
-- **The 0-CFA is unsound when a do-site sits in a callee of the handled computation.** The resumption
-  returns the value of the whole delimited computation, but the 0-CFA's `Ret(<tail of the
-  enclosing body>, cont)` only covers the callee's own tail. In `deepResumeProgram`
-  (`test/TestHmcfa.flix`), HMCFA finds `give ∈ [[r]]` and the 0-CFA does not.
+- **Fixed in the 0-CFA: a resumption returns the value of the run.** The 0-CFA used to take only
+  `Ret(<tail of the enclosing body>, cont)` as a continuation's return. That is wrong when the
+  do-site sits in a callee of the handled computation (`examples/example27.flix`,
+  `deepResumeProgram`), because resuming runs the rest of the whole delimited computation and is
+  handled again by the deep handler. `solver` now has `RunOf(r, h)`, and a rule that feeds a resume
+  site with the values of the run sites of every handler implementing the captured operation.

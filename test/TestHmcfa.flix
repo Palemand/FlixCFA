@@ -164,6 +164,7 @@ def testHmcfaSubsetOfZeroCfa(): Unit \ Assert =
     Assert.assertTrue(subsetOfZeroCfa(idProgram()));
     Assert.assertTrue(subsetOfZeroCfa(multiShotProgram()));
     Assert.assertTrue(subsetOfZeroCfa(nestedProgram()));
+    Assert.assertTrue(subsetOfZeroCfa(deepResumeProgram()));
     Assert.assertTrue(subsetOfZeroCfa(opInvocationProgram(true)));
     Assert.assertTrue(subsetOfZeroCfa(opInvocationProgram(false)))
 
@@ -214,8 +215,6 @@ def testHmcfaMultiShotStoreAddresses(): Unit \ Assert =
 
 // Resuming restores the whole delimited computation: the rest of `get` and the rest of
 // the thunk. The resumption therefore yields the thunk's tail `give`.
-// NB: the 0-CFA misses `give ∈ [[r]]` here (it only knows `Ret(<tail of get>, cont)`), which
-// is why this program is not in testHmcfaSubsetOfZeroCfa.
 @Test
 def testHmcfaDeepResume(): Unit \ Assert =
     let res = hm(1, 1, deepResumeProgram());
