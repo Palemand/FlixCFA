@@ -19,15 +19,39 @@ def run_json(): Unit \ IO + Abort + Sys.Env =
 
 
 ///
-/// Runs the analysis on `examples/example<n>.flix`, e.g. `testing(4)` from the REPL
+/// Runs the 0-CFA on `examples/example<n>.flix`, e.g. `testing(4)` from the REPL
 /// (`java -jar flixWithDump.jar repl`, started in the project root).
 ///
-/// First regenerates the JSON dump with `dump_ast.sh`, then prints the facts and the
-/// solver result. The old dump is deleted first, so a failed dump is never analyzed stale.
-/// A non-zero exit of the dump is only a warning: the dumper writes the JSON before
-/// later compiler phases (e.g. redundancy checks) may fail.
-///
 def testing(n: Int32): Unit \ IO + Abort =
+    let prg2 = loadExample(n);
+    //printFacts(collectFactsProgram(prg2));
+    //println("____");
+    println(solver(prg2))
+
+///
+/// Runs HMCFA, H(h, m), on `examples/example<n>.flix`, e.g. `testingH(23, 1, 1)`:
+/// prints the context-sensitive store, the call-site -> callee relation, unhandled
+/// operations and the projection to 0-CFA-style `(value, var)` pairs.
+///
+def testingH(n: Int32, m: Int32, h: Int32): Unit \ IO + Abort =
+    let prg = loadExample(n);
+    let r = Hmcfa.analyze(m, h, prg);
+    println("-- store (H(${h}, ${m})) --");
+    println(String.trimRight(Hmcfa.showStore(r)));
+    println("-- callees --");
+    Set.forEach(match (site, callee) -> println("${site} -> ${callee}"), r#callees);
+    println("-- unhandled: ${r#unhandled}");
+    println("-- projection --");
+    println(Hmcfa.projectResult(r))
+
+///
+/// Regenerates the JSON dump of `examples/example<n>.flix` with `dump_ast.sh`,
+/// deserializes it and normalizes it to ANF. The old dump is deleted first, so a
+/// failed dump is never analyzed stale. A non-zero exit of the dump is only a
+/// warning: the dumper writes the JSON before later compiler phases (e.g.
+/// redundancy checks) may fail.
+///
+def loadExample(n: Int32): Ast.Program \ IO + Abort =
     let src  = "examples/example${n}.flix";
     let json = "build/asts/json/examples/example${n}.flix.json";
     if (not exampleExists(src)) Abort.abort(RichString.text("no such example: " + src)) else ();
@@ -37,13 +61,10 @@ def testing(n: Int32): Unit \ IO + Abort =
         case Ok(code) => println("warning: dump_ast.sh exited with ${code}")
         case Err(e)   => Abort.abort(RichString.text("cannot run dump_ast.sh: ${e}"))
     };
-    let prg2 = match Deserialize.programFromJsonFile(json) {
+    match Deserialize.programFromJsonFile(json) {
         case Ok(p)  => Anf.program(p)
         case Err(e) => Abort.abort(RichString.text(e))
-    };
-    //printFacts(collectFactsProgram(prg2));
-    //println("____");
-    println(solver(prg2))
+    }
 
 /// True if `path` exists (false on I/O error).
 def exampleExists(path: String): Bool \ IO =
