@@ -132,8 +132,7 @@ def testPosFunHandlerBoundByLet(): Unit \ Assert =
     let res = solver(Anf.program(p));
     Assert.assertTrue(Vector.exists(q -> fst(q) == "c%0" and snd(q) == "t%7", res))
 
-// A do-site inside a handler rule body: resuming it yields the *rule's* tail (`y%7`), not the
-// tail of the enclosing function, which is the run's result (`t%14`).
+// A do-site inside a handler rule body (MyEff.dec in the inc rule).
 // def c(): Int32 = 1
 // def foo() = run { MyEff.inc(c) } with handler MyEff {
 //     def inc(f, k) = let y = MyEff.dec(f); y
@@ -152,12 +151,15 @@ def ruleBodyOpProgram(): Ast.SurfaceProgram =
                         :: SurfaceOpImpl("MyEff.dec", "f" :: "k" :: Nil,
                             Call(Var("k"), Var("f") :: Nil)) :: Nil)))) :: Nil)
 
+// A continuation has no Ret fact: what a resumption returns is the value of the run (a rule in
+// `solver`), never the tail of the body the do-site sits in (here the rule's tail `y%7`).
 @Test
-def testRuleBodyContinuationReturnsRuleTail(): Unit \ Assert =
-    let p = ruleBodyOpProgram();
-    let facts = collectFactsProgram(Anf.program(p));
-    Assert.assertTrue(List.exists(x -> x == Fact.Ret("y%7", "cont$2$2"), facts));
-    Assert.assertFalse(List.exists(x -> x == Fact.Ret("t%14", "cont$2$2"), facts))
+def testNoContinuationRetFacts(): Unit \ Assert =
+    let facts = collectFactsProgram(Anf.program(ruleBodyOpProgram()));
+    Assert.assertFalse(List.exists(x -> match x {
+        case Fact.Ret(_, f) => String.startsWith(prefix = "cont$", f)
+        case _ => false
+    }, facts))
 
 // The do-site sits in a callee of the handled computation (`get`). Resuming runs the rest
 // of `get` *and* the rest of the thunk, so the resumption's value is the run's value
@@ -165,7 +167,10 @@ def testRuleBodyContinuationReturnsRuleTail(): Unit \ Assert =
 @Test
 def testPosFunResumeReturnsRunValue(): Unit \ Assert =
     let res = solver(Anf.program(deepResumeProgram()));
-    Assert.assertTrue(pt(res, "give%2", "r"))
+    Assert.assertTrue(pt(res, "give%2", "r"));
+    // `inc` only reaches `g` (the do-site); the resumption does not return `get`'s tail
+    Assert.assertTrue(pt(res, "inc%0", "g"));
+    Assert.assertFalse(pt(res, "inc%0", "r"))
 
 // ── Possible handlers: an operation reaches only handlers that may catch it ────
 
@@ -247,3 +252,20 @@ def testPossibleHandlersRuleBodyOutsideHandler(): Unit \ Assert =
     Assert.assertFalse(Vector.exists(q -> fst(q) == "cont$2$2" and snd(q) != "cont$2$2", res));
     // the do-site in the handled body is still caught: the `inc` rule's k gets its continuation
     Assert.assertTrue(Vector.exists(q -> fst(q) == "cont$1$1" and snd(q) != "cont$1$1", res))
+
+// A run whose thunk arrives through a variable: the run's value must still be the thunk's
+// value. (The handler-return rule used to match the thunk by its raw argument name, so
+// `h(th)` lost it; dropping the per-do-site continuation Ret facts made that visible.)
+// def c(): Int32 = 1
+// def foo() = let th = () -> c; let h = handler MyEff { def inc(x, k) = 0 }; h(th)
+@Test
+def testPosFunRunThunkThroughVariable(): Unit \ Assert =
+    let p = SurfaceProgram(
+        Ast.SurfaceFrag.EffDecl("MyEff", SurfaceOpDecl("MyEff.inc", "x" :: Nil) :: Nil)
+            :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("c", Nil, Int(1)))
+            :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("foo", Nil,
+                Let("th", Ast.SurfaceExpr.Lambda(SurfaceFunDecl("th", Nil, Var("c"))),
+                    Let("h", Handler("MyEff", SurfaceOpImpl("MyEff.inc", "x" :: "k" :: Nil, Int(0)) :: Nil),
+                        Let("res", Call(Var("h"), Var("th") :: Nil), Var("res")))))) :: Nil);
+    let res = solver(Anf.program(p));
+    Assert.assertTrue(pt(res, "c%0", "res"))

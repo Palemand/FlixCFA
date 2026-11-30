@@ -81,3 +81,8 @@ Every relation is memoized on its input configuration (`Config`: `CBody`, `CCont
   `Handles`. This takes care of separate runs, shadowing by an inner handler, and ops performed
   in a rule body. Limitation: a continuation that escapes its rule and is resumed elsewhere
   still has the ops its handler passes on attributed to the handler's run-site context only.
+- **0-CFA: no `Ret` facts for continuations.** The per-do-site `Ret(<tail of the enclosing body>,
+  cont)` facts were removed. The resume rule gives the correct value, and the fact added
+  spurious values when the do-site is in a callee (`inc ∈ [[r]]` in `deepResumeProgram`). The
+  facts had also masked a bug in the handler-return rule, which missed thunks passed through a
+  variable (`h(biglamda)`). That rule now resolves the thunk through points-to.

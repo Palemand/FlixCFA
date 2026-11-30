@@ -54,9 +54,10 @@ def solver(program: Ast.Program): Vector[(String, String)] =
         //   ct \subseteq k
 
         //a handler applies its thunk argument: the run's value is the thunk's value, which
-        //the thunk's own Ret fact already describes. No syntactic shape is required, so a
-        //handler bound to a let and applied through a variable works too.
-        PosFun(o, c) :- Call(c), Callee(c, g), PosFun(h, g), OpImpl(h, _, _), Actual(c, lam, 0), Ret(r, lam), PosFun(o, r).
+        //the thunk's own Ret fact already describes. No syntactic shape is required: the
+        //handler and the thunk are both resolved through points-to, so `h(biglamda)` with a
+        //let-bound handler and a let-bound thunk works too.
+        PosFun(o, c) :- Call(c), Callee(c, g), PosFun(h, g), OpImpl(h, _, _), Actual(c, e, 0), PosFun(lam, e), Ret(r, lam), PosFun(o, r).
 
         //a run site of handler h: a call whose callee may be h
         RunOf(r, h) :- Call(r), Callee(r, g), PosFun(h, g), OpImpl(h, _, _).
@@ -132,9 +133,9 @@ enum Fact with Eq, Order, ToString {
 /// branch is not lost. Call sites and do-sites themselves are collected in
 /// collectFactsStm, where the let binder gives the site its unique name.
 ///
-/// A continuation's return is not visible from an expression: it is the tail of the
-/// body the do-site sits in. That tail is therefore known only to the walkers that own
-/// a body (`collectFactsFDecl`, `collectFactsOpImpl`) and is never threaded through here.
+/// A continuation has no `Ret` fact: resuming it runs the rest of the whole delimited
+/// computation, so its value is the value of the run (see the resume rule in `solver`),
+/// not the tail of the body the do-site sits in.
 ///
 def collectFactsExpr(expr: Ast.Expr): List[Fact] =
     match expr {
@@ -154,7 +155,7 @@ def collectFactsExpr(expr: Ast.Expr): List[Fact] =
 /// carries handler, effect and operation at once. Its parameters receive the invocation's
 /// arguments and its value is the value of the `run` that installed the handler -- which is
 /// why the abortive `Ret` below names the handler and not the rule: nothing calls a rule by
-/// label. The rule's own tail is what a continuation created in its body resumes to.
+/// label.
 /// The `label` that `Anf` mints (`rule%n`) is deliberately unused for now.
 def collectFactsOpImpl(handlerLabel: String, impl: Ast.OpImpl): List[Fact] = 
     let Ast.OpImpl.OpImpl(_label, name, params, stms, ret) = impl;
@@ -168,13 +169,12 @@ def collectFactsOpImpl(handlerLabel: String, impl: Ast.OpImpl): List[Fact] =
     // the abortive case: if the rule does not resume, its value IS the value of the run
     :: Fact.Ret(Ast.exprToString(ret), handlerLabel)
     :: collectFactsExpr(ret)
-    ++ List.flatMap(collectFactsStm(rule, ret), stms)
+    ++ List.flatMap(collectFactsStm(rule), stms)
     ++ pfacts
 
 /// `fn` is the label of the function, lambda, thunk or rule whose body this statement is in
-/// (sites record it in `InFun`). `tail` is the tail of that body (a function's return, a
-/// rule's tail, a thunk's tail): resuming a continuation created here yields that value.
-def collectFactsStm(fn: String, tail: Ast.Expr, stm: Ast.Statement): List[Fact] =
+/// (sites record it in `InFun`).
+def collectFactsStm(fn: String, stm: Ast.Statement): List[Fact] =
     match stm {
         // let c = g(a1, ..., an);  -- the binder c is the call site
         case Ast.Statement.LetStm(Ast.Let.Let(c, Call(f, args))) =>
@@ -193,10 +193,9 @@ def collectFactsStm(fn: String, tail: Ast.Expr, stm: Ast.Statement): List[Fact] 
             Fact.OpInvoke(x, opName, cont)
             :: Fact.InFun(x, fn)
             :: Fact.FunDecl(cont)
-            // resuming the continuation puts the resumed value in the do-site binder ...
+            // resuming the continuation puts the resumed value in the do-site binder; what
+            // the resumption returns is the value of the run (no Ret fact, see `solver`)
             :: Fact.Formal(x, cont, 0)
-            // ... and yields the value of the enclosing body
-            :: Fact.Ret(Ast.exprToString(tail), cont)
             :: List.mapWithIndex((i, a) -> Fact.Actual(x, Ast.exprToString(a), i), args)
             ++ List.flatMap(collectFactsExpr, args)
         case Ast.Statement.LetStm(Ast.Let.Let(x, e)) =>
@@ -217,7 +216,7 @@ def collectFactsFDecl(fdecl: Ast.FunDecl): List[Fact] =
     let pfacts = params |> List.mapWithIndex((i, p) -> Fact.Formal(p, funname, i));
     Fact.Ret(Ast.exprToString(ret), funname) 
         :: Fact.FunDecl(funname) 
-        :: (List.flatMap(collectFactsStm(funname, ret), stms) 
+        :: (List.flatMap(collectFactsStm(funname), stms) 
         ++ collectFactsExpr(ret)) 
         ++ pfacts
 

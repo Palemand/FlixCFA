@@ -87,9 +87,11 @@ covers both.
 
 * `Call(c)` is redundant next to `Callee(c, g)` (the collector emits both together).
 * `op` and `k` are only used as don't-cares: `OpImpl(h, _, _)`.
-* The thunk is matched by the raw actual string (`Ret(r, lam)` with `lam` bound by
-  `Actual(c, lam, 0)`), so a thunk that arrived through a variable would be missed.
-  Harmless today: `Anf` only ever produces an inline `thunk%n` for `run`.
+* (Fixed.) The thunk used to be matched by the raw actual string (`Ret(r, lam)` with `lam`
+  bound by `Actual(c, lam, 0)`), so a thunk that arrived through a variable (`h(biglamda)`,
+  examples 23–26) was missed. This was masked by the per-do-site `Ret(<tail>, cont)` facts, which
+  have since been removed. The rule now resolves the thunk through points-to:
+  `Actual(c, e, 0), PosFun(lam, e), Ret(r, lam)`.
 * `PosFun(lam, c)` would be wrong as a shorter formulation: the lambda label is the
   closure, not its results, so the closure label would end up in the run's points-to
   set. Going through `Ret` is what keeps the returned values only.
