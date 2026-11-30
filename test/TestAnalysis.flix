@@ -139,9 +139,8 @@ def testPosFunHandlerBoundByLet(): Unit \ Assert =
 //     def inc(f, k) = let y = MyEff.dec(f); y
 //     def dec(f, k) = k(f)
 // }
-@Test
-def testRuleBodyContinuationReturnsRuleTail(): Unit \ Assert =
-    let p = SurfaceProgram(
+def ruleBodyOpProgram(): Ast.SurfaceProgram =
+    SurfaceProgram(
         Ast.SurfaceFrag.EffDecl("MyEff",
             SurfaceOpDecl("MyEff.inc", "f" :: Nil) :: SurfaceOpDecl("MyEff.dec", "f" :: Nil) :: Nil)
             :: Ast.SurfaceFrag.SurfaceFunDecl(SurfaceFunDecl("c", Nil, Int(1)))
@@ -151,7 +150,11 @@ def testRuleBodyContinuationReturnsRuleTail(): Unit \ Assert =
                         SurfaceOpImpl("MyEff.inc", "f" :: "k" :: Nil,
                             Let("y", OpCall("MyEff.dec", Cont("cont$2$2"), Var("f") :: Nil), Var("y")))
                         :: SurfaceOpImpl("MyEff.dec", "f" :: "k" :: Nil,
-                            Call(Var("k"), Var("f") :: Nil)) :: Nil)))) :: Nil);
+                            Call(Var("k"), Var("f") :: Nil)) :: Nil)))) :: Nil)
+
+@Test
+def testRuleBodyContinuationReturnsRuleTail(): Unit \ Assert =
+    let p = ruleBodyOpProgram();
     let facts = collectFactsProgram(Anf.program(p));
     Assert.assertTrue(List.exists(x -> x == Fact.Ret("y%7", "cont$2$2"), facts));
     Assert.assertFalse(List.exists(x -> x == Fact.Ret("t%14", "cont$2$2"), facts))
@@ -163,3 +166,84 @@ def testRuleBodyContinuationReturnsRuleTail(): Unit \ Assert =
 def testPosFunResumeReturnsRunValue(): Unit \ Assert =
     let res = solver(Anf.program(deepResumeProgram()));
     Assert.assertTrue(pt(res, "give%2", "r"))
+
+// ── Possible handlers: an operation reaches only handlers that may catch it ────
+
+def askRun(g: String, k: String, resumeWith: String, cont: String): Ast.SurfaceExpr =
+    Run(Let(g, OpCall("E.ask", Cont(cont), Nil), Var(g)),
+        Handler("E", SurfaceOpImpl("E.ask", k :: Nil,
+            Call(Var(k), Var(resumeWith) :: Nil)) :: Nil))
+
+// Two unrelated runs with their own handler for the same operation.
+// def a() = run { let g  = E.ask(); g  } with handler E { def ask(ka) = ka(inc) }
+// def b() = run { let g2 = E.ask(); g2 } with handler E { def ask(kb) = kb(dec) }
+@Test
+def testPossibleHandlersSeparateRuns(): Unit \ Assert =
+    let p = SurfaceProgram(
+        effDecl("E", ("E.ask", Nil) :: Nil) :: incDec() ++ (
+        fun("a", Nil, askRun("g", "ka", "inc", "cont$1$1")) ::
+        fun("b", Nil, askRun("g2", "kb", "dec", "cont$2$2")) :: Nil));
+    let res = solver(Anf.program(p));
+    Assert.assertTrue(pt(res, "cont$1$1", "ka"));
+    Assert.assertFalse(pt(res, "cont$2$2", "ka"));
+    Assert.assertTrue(pt(res, "cont$2$2", "kb"));
+    Assert.assertFalse(pt(res, "cont$1$1", "kb"));
+    Assert.assertTrue(pt(res, "inc%0", "g"));
+    Assert.assertFalse(pt(res, "dec%1", "g"));
+    Assert.assertTrue(pt(res, "dec%1", "g2"));
+    Assert.assertFalse(pt(res, "inc%0", "g2"))
+
+// An inner handler of the same operation shadows the outer one.
+// def foo() = run { run { let g = E.ask(); g } with handler E { def ask(ki) = ki(inc) } }
+//             with handler E { def ask(ko) = ko(dec) }
+@Test
+def testPossibleHandlersInnerShadowsOuter(): Unit \ Assert =
+    let p = SurfaceProgram(
+        effDecl("E", ("E.ask", Nil) :: Nil) :: incDec() ++ (
+        fun("foo", Nil,
+            Run(askRun("g", "ki", "inc", "cont$1$1"),
+                Handler("E", SurfaceOpImpl("E.ask", "ko" :: Nil,
+                    Call(Var("ko"), Var("dec") :: Nil)) :: Nil))) :: Nil));
+    let res = solver(Anf.program(p));
+    Assert.assertTrue(pt(res, "cont$1$1", "ki"));
+    Assert.assertFalse(pt(res, "cont$1$1", "ko"));
+    Assert.assertTrue(pt(res, "inc%0", "g"));
+    Assert.assertFalse(pt(res, "dec%1", "g"))
+
+// An operation passes through a handler that does not implement it to the outer one.
+@Test
+def testPossibleHandlersPassThrough(): Unit \ Assert =
+    let res = solver(Anf.program(nestedProgram()));
+    Assert.assertTrue(pt(res, "cont$1$1", "k"));
+    Assert.assertTrue(pt(res, "inc%0", "g"))
+
+// The do-site sits in `get`, which is called under two different handlers: both remain
+// possible (the 0-CFA has one context per function).
+// def get() = E.ask()
+// def a() = run { let g  = get(); g  } with handler E { def ask(ka) = ka(inc) }
+// def b() = run { let g2 = get(); g2 } with handler E { def ask(kb) = kb(dec) }
+@Test
+def testPossibleHandlersThroughCallee(): Unit \ Assert =
+    let viaGet = (g, k, v) ->
+        Run(Let(g, Call(Var("get"), Nil), Var(g)),
+            Handler("E", SurfaceOpImpl("E.ask", k :: Nil, Call(Var(k), Var(v) :: Nil)) :: Nil));
+    let p = SurfaceProgram(
+        effDecl("E", ("E.ask", Nil) :: Nil) :: incDec() ++ (
+        fun("get", Nil, OpCall("E.ask", Cont("cont$1$1"), Nil)) ::
+        fun("a", Nil, viaGet("g", "ka", "inc")) ::
+        fun("b", Nil, viaGet("g2", "kb", "dec")) :: Nil));
+    let res = solver(Anf.program(p));
+    Assert.assertTrue(pt(res, "cont$1$1", "ka"));
+    Assert.assertTrue(pt(res, "cont$1$1", "kb"));
+    Assert.assertTrue(pt(res, "inc%0", "g"));
+    Assert.assertTrue(pt(res, "dec%1", "g"))
+
+// A rule body runs outside its own handler: `MyEff.dec` performed in the `inc` rule is not
+// caught by the same handler's `dec` rule (nothing catches it), so its continuation flows
+// nowhere.
+@Test
+def testPossibleHandlersRuleBodyOutsideHandler(): Unit \ Assert =
+    let res = solver(Anf.program(ruleBodyOpProgram()));
+    Assert.assertFalse(Vector.exists(q -> fst(q) == "cont$2$2" and snd(q) != "cont$2$2", res));
+    // the do-site in the handled body is still caught: the `inc` rule's k gets its continuation
+    Assert.assertTrue(Vector.exists(q -> fst(q) == "cont$1$1" and snd(q) != "cont$1$1", res))

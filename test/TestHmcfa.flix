@@ -254,16 +254,7 @@ def testHmcfaUnhandledOutsideRun(): Unit \ Assert =
 // }
 @Test
 def testHmcfaRuleBodyOpEscapes(): Unit \ Assert =
-    let p = SurfaceProgram(
-        effDecl("MyEff", ("MyEff.inc", "f" :: Nil) :: ("MyEff.dec", "f" :: Nil) :: Nil)
-            :: fun("c", Nil, Int(1))
-            :: fun("foo", Nil,
-                Run(OpCall("MyEff.inc", Cont("cont$1$1"), Var("c") :: Nil),
-                    Handler("MyEff",
-                        SurfaceOpImpl("MyEff.inc", "f" :: "k" :: Nil,
-                            Let("y", OpCall("MyEff.dec", Cont("cont$2$2"), Var("f") :: Nil), Var("y")))
-                        :: SurfaceOpImpl("MyEff.dec", "f" :: "k" :: Nil,
-                            Call(Var("k"), Var("f") :: Nil)) :: Nil))) :: Nil);
+    let p = ruleBodyOpProgram();
     let r = Hmcfa.analyze(1, 1, Anf.program(p));
     Assert.assertTrue(Set.memberOf("MyEff.dec", r#unhandled));
     Assert.assertFalse(Set.memberOf("MyEff.inc", r#unhandled))

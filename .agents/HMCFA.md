@@ -69,3 +69,15 @@ Every relation is memoized on its input configuration (`Config`: `CBody`, `CCont
   `deepResumeProgram`), because resuming runs the rest of the whole delimited computation and is
   handled again by the deep handler. `solver` now has `RunOf(r, h)`, and a rule that feeds a resume
   site with the values of the run sites of every handler implementing the captured operation.
+- **0-CFA: operations go only to possible handlers.** The 0-CFA used to link every do-site to
+  every handler implementing its operation. `solver` now derives `Handles(f, op, h)` ("an `op`
+  performed directly in `f` may be caught by `h`") from the dynamic nesting of runs:
+  - a run's thunk runs under its handler;
+  - ops the handler does not implement (`Passes`) go on to the run site's handlers;
+  - callees inherit their caller's handlers;
+  - rule bodies run in the context of their handler's run site, outside the handler.
+
+  Argument flow, the continuation → `k` link and the resume-return rule all go through
+  `Handles`. This takes care of separate runs, shadowing by an inner handler, and ops performed
+  in a rule body. Limitation: a continuation that escapes its rule and is resumed elsewhere
+  still has the ops its handler passes on attributed to the handler's run-site context only.
