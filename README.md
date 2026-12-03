@@ -11,10 +11,3 @@
     * Formulate datalog constraints
     * Context sensitive?
 4. Tests! (Mby ai)
-
-## Report
-Sketches while we go
-* The 0-CFA as SPA-style constraints (tokens, `⟦·⟧`, conditional constraints, possible
-  handlers `H_op(f)`), with a worked example: [.agents/CFA-CONSTRAINTS.md](.agents/CFA-CONSTRAINTS.md)
-* HMCFA (handler m-CFA, ICFP 2026) and how it compares to the 0-CFA:
-  [.agents/HMCFA.md](.agents/HMCFA.md)
